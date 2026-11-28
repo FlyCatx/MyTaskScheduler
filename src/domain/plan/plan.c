@@ -459,6 +459,83 @@ static int parse_notes(const cJSON *arr, TsPlan *plan, char *err, size_t err_sz)
 }
 
 /* ------------------------------------------------------------------ */
+/* groups（0.5.1）：任务组候选                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 解析 groups 候选。设计原则：
+ *   - 缺失 / 非数组 / 空数组 = 无分组旧响应，一律按“全部未分组”兼容，不报错；
+ *   - 单条候选非法（不是对象、组名为空、成员引用不存在/重复）**不**使整份计划失败：
+ *     由 ts_plan_groups_normalize 丢弃非法引用，有效任务保持未分组；
+ *   - 不按标题/顺序猜测归属，不把组写成假任务。
+ */
+static int parse_groups(const cJSON *arr, TsPlan *plan, char *err, size_t err_sz)
+{
+    size_t i, n, cap;
+
+    if (arr == NULL || !cJSON_IsArray(arr)) return 0;
+    n = cJSON_GetArraySize(arr);
+    if (n == 0) return 0;
+    cap = (size_t)TS_MAX_TASK_GROUPS;
+    if (n > cap) n = cap;
+
+    plan->groups = (TsTaskGroupCandidate *)ts_calloc(n, sizeof(TsTaskGroupCandidate));
+    if (plan->groups == NULL) return oom(err, err_sz);
+    plan->group_count = n; /* 未填写的槽位是零值，ts_plan_free 安全 */
+
+    for (i = 0; i < n; i++) {
+        const cJSON *it = cJSON_GetArrayItem(arr, (int)i);
+        const cJSON *v;
+        const char *s;
+        if (it == NULL || !cJSON_IsObject(it)) continue;
+
+        v = cJSON_GetObjectItemCaseSensitive(it, "name");
+        if (v != NULL && cJSON_IsString(v)) {
+            s = cJSON_GetStringValue(v);
+            if (strlen(s) <= TS_MAX_STRING_BYTES) {
+                plan->groups[i].name = ts_strdup(s);
+                if (plan->groups[i].name == NULL) return oom(err, err_sz);
+            }
+        }
+        v = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (v != NULL && cJSON_IsString(v)) {
+            s = cJSON_GetStringValue(v);
+            if (strlen(s) <= 64) {
+                plan->groups[i].id = ts_strdup(s);
+                if (plan->groups[i].id == NULL) return oom(err, err_sz);
+            }
+        }
+        v = cJSON_GetObjectItemCaseSensitive(it, "task_ids");
+        if (v == NULL) v = cJSON_GetObjectItemCaseSensitive(it, "taskIds");
+        if (v != NULL && cJSON_IsArray(v)) {
+            size_t count = cJSON_GetArraySize(v);
+            size_t m;
+            /* 有界：成员不可能多于任务数 */
+            if (count > plan->task_count) count = plan->task_count;
+            if (count > 0) {
+                plan->groups[i].task_ids =
+                    (char **)ts_calloc(count, sizeof(char *));
+                if (plan->groups[i].task_ids == NULL) return oom(err, err_sz);
+                plan->groups[i].task_id_count = count;
+                for (m = 0; m < count; m++) {
+                    const cJSON *e = cJSON_GetArrayItem(v, (int)m);
+                    if (e == NULL || !cJSON_IsString(e)) continue;
+                    s = cJSON_GetStringValue(e);
+                    if (s[0] == '\0' || strlen(s) > TS_MAX_STRING_BYTES) continue;
+                    plan->groups[i].task_ids[m] = ts_strdup(s);
+                    if (plan->groups[i].task_ids[m] == NULL) {
+                        return oom(err, err_sz);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 统一规范化：丢非法组/引用、生成/去重候选组 id、保证一个任务最多一个组。 */
+    return ts_plan_groups_normalize(plan, err, err_sz);
+}
+
+/* ------------------------------------------------------------------ */
 /* 解析入口                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -570,6 +647,11 @@ int ts_plan_parse(const char *json, size_t json_len, const TsConfig *cfg,
         if (parse_str_array(item, &plan->suggested_order, &plan->suggested_order_count,
                             (long)n, err, err_sz, "suggested_order")) goto done;
     }
+    /* 0.5.1：分组候选。缺失 = 旧响应兼容（全部未分组）。 */
+    item = cJSON_GetObjectItemCaseSensitive(root, "groups");
+    if (item != NULL && !cJSON_IsNull(item)) {
+        if (parse_groups(item, plan, err, err_sz)) goto done;
+    }
 
     if (ts_plan_validate(plan, cfg, err, err_sz) != 0) {
         goto done;
@@ -580,4 +662,3 @@ done:
     if (root != NULL) cJSON_Delete(root);
     return rc;
 }
-

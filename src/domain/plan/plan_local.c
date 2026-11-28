@@ -297,6 +297,73 @@ static int parse_notes_local(const cJSON *arr, TsPlan *plan, char *err, size_t e
     return 0;
 }
 
+/*
+ * 0.5.1 分组候选：本地计划 JSON 里的 groups 数组。
+ * 旧数据缺字段 = 空分组；单条非法不致命（规范化时丢弃），绝不按标题猜归属。
+ */
+static int parse_groups_local(const cJSON *arr, TsPlan *plan, char *err, size_t err_sz)
+{
+    size_t i, n, cap;
+
+    if (arr == NULL || !cJSON_IsArray(arr)) return 0;
+    n = cJSON_GetArraySize(arr);
+    if (n == 0) return 0;
+    cap = (size_t)TS_MAX_TASK_GROUPS;
+    if (n > cap) n = cap;
+
+    plan->groups = (TsTaskGroupCandidate *)ts_calloc(n, sizeof(TsTaskGroupCandidate));
+    if (plan->groups == NULL) { oom(err, err_sz); return 1; }
+    plan->group_count = n;
+
+    for (i = 0; i < n; i++) {
+        const cJSON *it = cJSON_GetArrayItem(arr, (int)i);
+        const cJSON *v;
+        const char *s;
+        if (it == NULL || !cJSON_IsObject(it)) continue;
+        v = cJSON_GetObjectItemCaseSensitive(it, "name");
+        if (v != NULL && cJSON_IsString(v)) {
+            s = cJSON_GetStringValue(v);
+            if (strlen(s) <= TS_MAX_STRING_BYTES) {
+                plan->groups[i].name = ts_strdup(s);
+                if (plan->groups[i].name == NULL) { oom(err, err_sz); return 1; }
+            }
+        }
+        v = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (v != NULL && cJSON_IsString(v)) {
+            s = cJSON_GetStringValue(v);
+            if (strlen(s) <= 64) {
+                plan->groups[i].id = ts_strdup(s);
+                if (plan->groups[i].id == NULL) { oom(err, err_sz); return 1; }
+            }
+        }
+        v = cJSON_GetObjectItemCaseSensitive(it, "taskIds");
+        if (v == NULL) v = cJSON_GetObjectItemCaseSensitive(it, "task_ids");
+        if (v != NULL && cJSON_IsArray(v)) {
+            size_t count = cJSON_GetArraySize(v);
+            size_t m;
+            if (count > plan->task_count) count = plan->task_count;
+            if (count > 0) {
+                plan->groups[i].task_ids =
+                    (char **)ts_calloc(count, sizeof(char *));
+                if (plan->groups[i].task_ids == NULL) { oom(err, err_sz); return 1; }
+                plan->groups[i].task_id_count = count;
+                for (m = 0; m < count; m++) {
+                    const cJSON *e = cJSON_GetArrayItem(v, (int)m);
+                    if (e == NULL || !cJSON_IsString(e)) continue;
+                    s = cJSON_GetStringValue(e);
+                    if (s[0] == '\0' || strlen(s) > TS_MAX_STRING_BYTES) continue;
+                    plan->groups[i].task_ids[m] = ts_strdup(s);
+                    if (plan->groups[i].task_ids[m] == NULL) {
+                        oom(err, err_sz);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return ts_plan_groups_normalize(plan, err, err_sz);
+}
+
 int ts_local_plan_parse(const char *json, size_t json_len, const TsConfig *cfg,
                         TsPlan *out, char *err, size_t err_sz)
 {
@@ -368,6 +435,14 @@ int ts_local_plan_parse(const char *json, size_t json_len, const TsConfig *cfg,
         const cJSON *notes = cJSON_GetObjectItemCaseSensitive(root, "notes");
         if (notes != NULL && !cJSON_IsNull(notes)) {
             if (parse_notes_local(notes, out, err, err_sz)) goto done;
+        }
+    }
+
+    /* 0.5.1：候选组（旧本地计划无此字段 = 空分组，兼容） */
+    {
+        const cJSON *groups = cJSON_GetObjectItemCaseSensitive(root, "groups");
+        if (groups != NULL && !cJSON_IsNull(groups)) {
+            if (parse_groups_local(groups, out, err, err_sz)) goto done;
         }
     }
 
@@ -516,6 +591,27 @@ int ts_local_plan_to_json(const TsPlan *plan, char **out, size_t *out_len,
         }
     }
 
+    /*
+     * 0.5.1：候选组。始终输出 groups 数组（无分组时为 []），让 Dart 侧可以
+     * 明确区分“旧响应没有分组”与“本响应明确没有分组”；任务字段不变。
+     */
+    {
+        cJSON *groups = cJSON_AddArrayToObject(root, "groups");
+        if (groups == NULL) goto oom;
+        for (i = 0; i < plan->group_count; i++) {
+            const TsTaskGroupCandidate *g = &plan->groups[i];
+            cJSON *o = cJSON_CreateObject();
+            if (o == NULL ||
+                cJSON_AddStringToObject(o, "id", g->id != NULL ? g->id : "") == NULL ||
+                cJSON_AddStringToObject(o, "name", g->name != NULL ? g->name : "") == NULL ||
+                add_str_list(o, "taskIds", g->task_ids, g->task_id_count)) {
+                if (o != NULL) cJSON_Delete(o);
+                goto oom;
+            }
+            cJSON_AddItemToArray(groups, o);
+        }
+    }
+
     printed = cJSON_PrintUnformatted(root);
     if (printed == NULL) goto oom;
     cJSON_Delete(root);
@@ -528,4 +624,3 @@ oom:
     snprintf(err, err_sz, "内存分配失败");
     return 1;
 }
-

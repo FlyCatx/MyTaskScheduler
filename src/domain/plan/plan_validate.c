@@ -29,6 +29,202 @@ static size_t find_task(const TsPlan *p, const char *id)
     return SIZE_MAX;
 }
 
+/* 空或全是空白字符（组名/ID 判空；不修改原字符串）。 */
+static int blank_text(const char *s)
+{
+    if (s == NULL) return 1;
+    while (*s != '\0') {
+        if (*s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') return 0;
+        s++;
+    }
+    return 1;
+}
+
+static int group_id_used(const TsPlan *plan, size_t kept_count, const char *id)
+{
+    size_t i;
+    if (id == NULL || id[0] == '\0') return 0;
+    for (i = 0; i < kept_count && i < plan->group_count; i++) {
+        if (plan->groups[i].id != NULL && strcmp(plan->groups[i].id, id) == 0) return 1;
+    }
+    return 0;
+}
+
+static int task_in_kept_groups(const TsPlan *plan, size_t kept_count, const char *task_id)
+{
+    size_t i, j;
+    if (task_id == NULL) return 0;
+    for (i = 0; i < kept_count && i < plan->group_count; i++) {
+        for (j = 0; j < plan->groups[i].task_id_count; j++) {
+            if (plan->groups[i].task_ids[j] != NULL &&
+                strcmp(plan->groups[i].task_ids[j], task_id) == 0) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* 生成一个未使用的候选组 id："G1"、"G2"…… */
+static int assign_generated_group_id(TsPlan *plan, size_t kept_count, size_t index,
+                                     char **out_id, char *err, size_t err_sz)
+{
+    size_t n;
+    char buf[32];
+    for (n = index + 1; n < index + 1000; n++) {
+        snprintf(buf, sizeof(buf), "G%zu", n);
+        if (!group_id_used(plan, kept_count, buf)) {
+            *out_id = ts_strdup(buf);
+            if (*out_id == NULL) return oom(err, err_sz);
+            return 0;
+        }
+    }
+    snprintf(err, err_sz, "无法生成唯一的候选组 id");
+    return 1;
+}
+
+/* 释放一个候选组的所有成员（结构体本身由数组统一释放）。 */
+static void ts_plan_groups_free_one(TsTaskGroupCandidate *g)
+{
+    size_t i;
+    if (g == NULL) return;
+    ts_free(g->id);
+    ts_free(g->name);
+    if (g->task_ids != NULL) {
+        for (i = 0; i < g->task_id_count; i++) ts_free(g->task_ids[i]);
+        ts_free(g->task_ids);
+    }
+    memset(g, 0, sizeof(*g));
+}
+
+int ts_plan_groups_normalize(TsPlan *plan, char *err, size_t err_sz)
+{
+    size_t g;
+    size_t kept = 0;
+
+    if (plan == NULL) return 0;
+    for (g = 0; g < plan->group_count; g++) {
+        TsTaskGroupCandidate *grp = &plan->groups[g];
+        char **members = NULL;
+        size_t member_count = 0;
+        size_t m;
+
+        /* 组名空白：丢弃整组（不猜名字）。 */
+        if (blank_text(grp->name)) {
+            ts_plan_groups_free_one(grp);
+            continue;
+        }
+        /* 组 id：缺失/空白/重复时生成稳定候选 id（只在本次响应内有意义）。 */
+        if (blank_text(grp->id) || group_id_used(plan, kept, grp->id)) {
+            char *new_id = NULL;
+            if (assign_generated_group_id(plan, kept, kept, &new_id, err, err_sz)) {
+                return 1;
+            }
+            ts_free(grp->id);
+            grp->id = new_id;
+        }
+        /* 成员：只保留存在且尚未归属其它组的任务引用（首个组优先）。 */
+        if (grp->task_id_count > 0) {
+            members = (char **)ts_calloc(grp->task_id_count, sizeof(char *));
+            if (members == NULL) return oom(err, err_sz);
+            for (m = 0; m < grp->task_id_count; m++) {
+                const char *tid = grp->task_ids[m];
+                size_t k;
+                int duplicate = 0;
+                if (blank_text(tid)) {
+                    ts_free(grp->task_ids[m]);
+                    grp->task_ids[m] = NULL;
+                    continue;
+                }
+                if (find_task(plan, tid) == SIZE_MAX ||
+                    task_in_kept_groups(plan, kept, tid)) {
+                    ts_free(grp->task_ids[m]);
+                    grp->task_ids[m] = NULL;
+                    continue;
+                }
+                for (k = 0; k < member_count; k++) {
+                    if (strcmp(members[k], tid) == 0) { duplicate = 1; break; }
+                }
+                if (duplicate) {
+                    ts_free(grp->task_ids[m]);
+                    grp->task_ids[m] = NULL;
+                    continue;
+                }
+                members[member_count++] = grp->task_ids[m];
+                grp->task_ids[m] = NULL;
+            }
+            ts_free(grp->task_ids);
+            grp->task_ids = members;
+            grp->task_id_count = member_count;
+        }
+        if (kept != g) {
+            plan->groups[kept] = *grp;
+            memset(grp, 0, sizeof(*grp));
+        }
+        kept++;
+    }
+    plan->group_count = kept;
+    return 0;
+}
+
+/* 严格校验（不修改计划）：供提交前的本地校验使用。 */
+static int validate_groups(const TsPlan *plan, char *err, size_t err_sz)
+{
+    size_t i, j, k;
+    if (plan->group_count > (size_t)TS_MAX_TASK_GROUPS) {
+        snprintf(err, err_sz, "候选组数量超过上限(%d)", TS_MAX_TASK_GROUPS);
+        return 1;
+    }
+    for (i = 0; i < plan->group_count; i++) {
+        const TsTaskGroupCandidate *g = &plan->groups[i];
+        if (blank_text(g->id)) {
+            snprintf(err, err_sz, "候选组 #%zu 缺少 id", i);
+            return 1;
+        }
+        if (blank_text(g->name)) {
+            snprintf(err, err_sz, "候选组 %s 缺少 name", g->id);
+            return 1;
+        }
+        for (j = 0; j < i; j++) {
+            if (plan->groups[j].id != NULL && strcmp(plan->groups[j].id, g->id) == 0) {
+                snprintf(err, err_sz, "候选组 id 重复：%s", g->id);
+                return 1;
+            }
+        }
+        for (j = 0; j < g->task_id_count; j++) {
+            const char *tid = g->task_ids[j];
+            if (blank_text(tid)) {
+                snprintf(err, err_sz, "候选组 %s 存在空的任务引用", g->id);
+                return 1;
+            }
+            if (find_task(plan, tid) == SIZE_MAX) {
+                snprintf(err, err_sz, "候选组 %s 引用的任务 %s 不存在", g->id, tid);
+                return 1;
+            }
+            for (k = 0; k < j; k++) {
+                if (strcmp(g->task_ids[k], tid) == 0) {
+                    snprintf(err, err_sz, "候选组 %s 重复引用任务 %s", g->id, tid);
+                    return 1;
+                }
+            }
+            for (k = 0; k < i; k++) {
+                size_t m;
+                for (m = 0; m < plan->groups[k].task_id_count; m++) {
+                    if (plan->groups[k].task_ids[m] != NULL &&
+                        strcmp(plan->groups[k].task_ids[m], tid) == 0) {
+                        snprintf(err, err_sz,
+                                 "任务 %s 同时属于候选组 %s 和 %s",
+                                 tid, plan->groups[k].id, g->id);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+
 /* Kahn 拓扑排序检测循环（字符串 ID 版）。 */
 static int check_cycle(const TsPlan *plan, char *err, size_t err_sz)
 {
@@ -217,7 +413,11 @@ int ts_plan_validate(const TsPlan *plan, const TsConfig *cfg, char *err, size_t 
         }
     }
 
+    /* 0.5.1 分组候选：id/成员引用必须合法（解析路径已规范化；这里防御本地编辑） */
+    if (validate_groups(plan, err, err_sz) != 0) {
+        return 1;
+    }
+
     /* 不擅自删除依赖边“修好”结果：发现循环直接报错 */
     return check_cycle(plan, err, err_sz);
 }
-

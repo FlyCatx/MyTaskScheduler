@@ -19,6 +19,22 @@ extern "C" {
 #define TS_MAX_QUESTIONS         256
 #define TS_MAX_NOTES             256   /* schema 2.0：待确认/受阻/假设条目上限 */
 #define TS_MAX_SOURCE_REFS       512   /* 单任务来源引用数量上限 */
+/*
+ * 0.5.1 分组协议：单次响应最多接受的大任务组候选数量。
+ * 超出部分直接忽略（任务本身保留，仍可全部未分组）。
+ */
+#define TS_MAX_TASK_GROUPS       64
+
+/*
+ * 规范化模型/本地计划里的候选组（原地修改）：
+ *   - 组名为空白 → 丢弃该组；
+ *   - 组 id 缺失或重复 → 生成/改写成不冲突的 "G<n>"；
+ *   - 成员引用不存在、重复、或同一任务出现在多个组 → 丢弃该引用（首个组优先）；
+ *   - 空成员组保留（数据类型允许空组），由界面显示「暂无任务」。
+ * 只丢弃非法引用，绝不以标题/顺序猜测归属；有效任务引用保持不变。
+ * 成功返回 0；内存分配失败返回非 0 并写 err。
+ */
+int ts_plan_groups_normalize(TsPlan *plan, char *err, size_t err_sz);
 
 /*
  * 解析模型输出 JSON 为 TsPlan。
@@ -39,4 +55,3 @@ int ts_plan_validate(const TsPlan *plan, const TsConfig *cfg, char *err, size_t 
 #endif
 
 #endif /* TS_PLAN_H */
-
