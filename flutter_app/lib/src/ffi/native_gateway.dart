@@ -755,8 +755,6 @@ class NativeGateway implements SettingsBridge {
     }
   }
 
-  /// Opens the system "open file" dialog. Returns null/empty when the user cancels.
-  ///
   /// Opens the system "open file" dialog, allowing several files at once.
   ///
   /// [filter] chooses the native preset (0.5.0): [PickFilter.document] keeps the
