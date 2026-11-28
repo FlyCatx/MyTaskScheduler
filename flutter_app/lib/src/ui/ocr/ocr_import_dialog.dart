@@ -9,7 +9,7 @@
 //   * local OCR is fully offline (no upload, no Python/PATH dependency);
 //   * clicking help / picking a file / recognising / adding material never
 //     triggers a model request; only an explicit analysis request sends text.
-// The 使用说明 help itself only explains formats and extraction (任务 05).
+// The 使用说明 help itself only explains formats and extraction.
 //
 // A partially failed job is never presented as complete: failed pages are listed
 // with their reasons, and confirming a partial material requires an explicit
@@ -32,6 +32,7 @@ import '../../state/ocr/ocr_page_detection.dart';
 import '../../state/ocr/ocr_service.dart';
 import '../../state/ocr/ocr_types.dart';
 import '../theme.dart';
+import '../widgets/bezier_menu.dart';
 import '../widgets/bezier_ui.dart';
 
 /// Opens the system "choose file" dialog and returns absolute paths. An empty
@@ -914,6 +915,25 @@ class _OcrImportDialogState extends State<_OcrImportDialog> {
     ];
   }
 
+  /// 表单字段标签统一放在外框上方（与 BezierMenuFormField 一致），标签字号/间距/
+  /// 外框高度共享，避免 TextField 的浮动标签与下拉字段在同一行出现高低错位。
+  Widget _labeledField({required String label, required Widget child}) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 11.5, color: TsColors.textSecondary),
+        ),
+        const SizedBox(height: 3),
+        SizedBox(height: 38, child: child),
+      ],
+    );
+  }
+
   /// 页范围 + 渲染 DPI。窄窗下仍并排但左右各自 Expanded，不会溢出。
   Widget _pageTargetsRow() {
     return Row(
@@ -921,74 +941,93 @@ class _OcrImportDialogState extends State<_OcrImportDialog> {
       children: [
         Expanded(
           flex: 3,
-          child: TextField(
-            key: const Key('ocr-page-spec'),
-            controller: _pageSpecController,
-            enabled: !_busy,
-            decoration: const InputDecoration(
-              labelText: '页范围（留空 = 全部页）',
-              hintText: '例如 1-3,5',
-              isDense: true,
-              border: OutlineInputBorder(),
+          child: _labeledField(
+            label: '页范围（留空 = 全部页）',
+            child: TextField(
+              key: const Key('ocr-page-spec'),
+              controller: _pageSpecController,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                hintText: '例如 1-3,5',
+                isDense: true,
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(),
+              ),
+              style: const TextStyle(fontSize: 12.5),
             ),
-            style: const TextStyle(fontSize: 12.5),
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
           flex: 2,
-          child: DropdownButtonFormField<int>(
-            key: const Key('ocr-dpi'),
-            initialValue: _dpi,
-            // 窄窗 + 1.5 倍字号下“150（默认）”会撑破 InputDecorator 的 Row：
-            // isExpanded 让选中项按可用宽度省略，而不是溢出画黄条。
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: '渲染 DPI',
-              isDense: true,
-              border: OutlineInputBorder(),
-            ),
-            items: const <DropdownMenuItem<int>>[
-              DropdownMenuItem<int>(value: 100, child: Text('100（更快）')),
-              DropdownMenuItem<int>(value: 150, child: Text('150（默认）')),
-              DropdownMenuItem<int>(value: 200, child: Text('200（更清晰）')),
-              DropdownMenuItem<int>(value: 300, child: Text('300（最慢）')),
+          // 0.5.2 任务 02：渲染 DPI 下拉改用共享菜单表单控件，保留 key/值/宽度。
+          child: BezierMenuFormField<int>(
+            fieldKey: const Key('ocr-dpi'),
+            label: '渲染 DPI',
+            valueLabel: switch (_dpi) {
+              100 => '100（更快）',
+              150 => '150（默认）',
+              200 => '200（更清晰）',
+              _ => '300（最慢）',
+            },
+            menuWidth: 200,
+            enabled: !_busy,
+            items: <BezierMenuItem<int>>[
+              for (final (value, label) in const <(int, String)>[
+                (100, '100（更快）'),
+                (150, '150（默认）'),
+                (200, '200（更清晰）'),
+                (300, '300（最慢）'),
+              ])
+                BezierMenuItem(
+                  value: value,
+                  label: label,
+                  selected: value == _dpi,
+                ),
             ],
-            onChanged: _busy
-                ? null
-                : (value) {
-                    if (value != null) setState(() => _dpi = value);
-                  },
+            onSelected: (value) => setState(() => _dpi = value),
           ),
         ),
       ],
     );
   }
 
-  /// 可选 PDF 密码 + 重新套用建议页范围。
+  /// 可选 PDF 密码 + 重新套用建议页范围。字段与上一行使用同一标签/外框规范；
+  /// 次要按钮贴字段底边对齐（修正同一行的高低错位）。
   Widget _passwordRow() {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Expanded(
-          child: TextField(
-            key: const Key('ocr-password'),
-            controller: _passwordController,
-            enabled: !_busy,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'PDF 密码（可选，仅加密文档需要）',
-              isDense: true,
-              border: OutlineInputBorder(),
+          child: _labeledField(
+            label: 'PDF 密码（可选，仅加密文档需要）',
+            child: TextField(
+              key: const Key('ocr-password'),
+              controller: _passwordController,
+              enabled: !_busy,
+              obscureText: true,
+              decoration: const InputDecoration(
+                isDense: true,
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(),
+              ),
+              style: const TextStyle(fontSize: 12.5),
             ),
-            style: const TextStyle(fontSize: 12.5),
           ),
         ),
         const SizedBox(width: 10),
-        TextButton(
-          key: const Key('ocr-apply-suggested-pages'),
-          onPressed: _busy ? null : _reapplySuggestedRange,
-          style: TsButtons.inline(fontSize: 11.5),
-          child: const Text('使用建议页范围'),
+        SizedBox(
+          height: 38,
+          child: Center(
+            child: TextButton(
+              key: const Key('ocr-apply-suggested-pages'),
+              onPressed: _busy ? null : _reapplySuggestedRange,
+              style: TsButtons.inline(fontSize: 11.5),
+              child: const Text('使用建议页范围'),
+            ),
+          ),
         ),
       ],
     );
