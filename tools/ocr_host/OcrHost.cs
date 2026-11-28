@@ -1,4 +1,4 @@
-// TaskScheduler R3-O local OCR host (template engine "windows-media-ocr").
+// 并行谱 R3-O local OCR host (template engine "windows-media-ocr").
 //
 // Why a separate EXE?
 //   * The recogniser is the OCR engine that ships with Windows 10/11
