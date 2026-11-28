@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../app_info.dart';
 import '../ffi/native_gateway.dart';
 import '../model/settings.dart';
 import '../state/app_controller.dart';
@@ -110,7 +111,6 @@ class _TsBootstrapState extends State<TsBootstrap> {
       await service.load();
       return service;
     } catch (e) {
-      // 外部日历是附加数据：读不出来时保持 0.2.1 行为（没有外部来源），并记住原因。
       // 外部日历是附加数据：读不出来时保持 0.2.1 行为（没有外部来源）并在启动提示里说明。
       _appendBootNotice('外部日历不可用（本次运行不加载外部来源）：$e');
       return null;
@@ -476,7 +476,7 @@ class _TsBootstrapState extends State<TsBootstrap> {
     final failure = _failure;
     if (failure != null) {
       return MaterialApp(
-        title: 'TaskScheduler',
+        title: kAppName,
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(Brightness.light),
         darkTheme: buildAppTheme(Brightness.dark),
@@ -486,7 +486,7 @@ class _TsBootstrapState extends State<TsBootstrap> {
     }
     if (settings == null) {
       return MaterialApp(
-        title: 'TaskScheduler',
+        title: kAppName,
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(Brightness.light),
         builder: _withWindowSurface,
@@ -498,9 +498,9 @@ class _TsBootstrapState extends State<TsBootstrap> {
       builder: (context, _) {
         final prefs = settings.prefs;
         return MaterialApp(
-          title: 'TaskScheduler',
+          title: kAppName,
           debugShowCheckedModeBanner: false,
-          theme: buildAppTheme(Brightness.light),
+            theme: buildAppTheme(Brightness.light),
           darkTheme: buildAppTheme(Brightness.dark),
           themeMode: switch (prefs.themeMode) {
             AppThemeMode.light => ThemeMode.light,
@@ -565,4 +565,5 @@ class _TsBootstrapState extends State<TsBootstrap> {
       reminders: _reminders,
     );
   }
+
 }
