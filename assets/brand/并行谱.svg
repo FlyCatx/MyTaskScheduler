@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title">
+  <title id="title">三条错位衔接的任务带</title>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#083F43"/>
+  <path fill="#FF923E" d="M30 24h12l-14 4H16z M36 36h12l-14 4H22z"/>
+  <path fill="#FFF3D9" d="M10 16h32v8H10z M16 28h32v8H16z M22 40h32v8H22z"/>
+</svg>
