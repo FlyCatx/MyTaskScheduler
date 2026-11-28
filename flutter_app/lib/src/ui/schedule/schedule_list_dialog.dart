@@ -1,6 +1,6 @@
-// 全局日程弹窗（0.5.0 任务 09 + 11）：左侧紧凑月历 + 右侧一周七列时间轴。
+// 全局日程弹窗：左侧紧凑月历 + 右侧一周七列时间轴。
 //
-// 功能范围：
+// 范围：
 //   * 保留右上关闭 ×（唯一关闭入口），去掉底部重复关闭/跳转教程/忙碌解释；
 //   * 日期标题可点击并复用共享年月日历（任务 03），替代“跳转输入 + 跳转按钮 +
 //     单独选日期”三个控件；分类、关联筛选使用统一菜单；有筛选条件且无结果显示
@@ -594,114 +594,136 @@ class _ScheduleListDialogState extends State<ScheduleListDialog> {
     final weekEnd = weekStart.add(const Duration(days: 6));
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      // 两行：第一行是周导航，第二行是筛选工具行。筛选三控件用 TsFilterRow 自适应：
+      // 宽窗同宽同高，中等宽度共同收缩，更窄整组换行（0.5.1 任务 06）。
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          IconButton(
-            key: const Key('schedule-prev-week'),
-            tooltip: '上一周',
-            style: TsButtons.icon(size: TsSizes.compactIconSize),
-            onPressed: () => _shiftWeek(-7),
-            icon: const Icon(Icons.chevron_left, size: 18),
-          ),
-          _DateTitle(
-            label: _weekRangeLabel(weekStart, weekEnd),
-            onTap: _pickAnchorDate,
-          ),
-          IconButton(
-            key: const Key('schedule-next-week'),
-            tooltip: '下一周',
-            style: TsButtons.icon(size: TsSizes.compactIconSize),
-            onPressed: () => _shiftWeek(7),
-            icon: const Icon(Icons.chevron_right, size: 18),
-          ),
-          OutlinedButton(
-            key: const Key('schedule-this-week'),
-            style: TsButtons.outline(height: TsSizes.compactButtonHeight),
-            onPressed: () {
-              final wall = _nowWall;
-              _selectDate(wall);
-            },
-            child: const Text('本周'),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 168,
-            child: TextField(
-              key: const Key('schedule-search'),
-              controller: _search,
-              style: const TextStyle(fontSize: 12),
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                hintText: '搜索',
-                prefixIcon: Icon(Icons.search, size: 15),
-                isDense: true,
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              IconButton(
+                key: const Key('schedule-prev-week'),
+                tooltip: '上一周',
+                style: TsButtons.icon(size: TsSizes.compactIconSize),
+                onPressed: () => _shiftWeek(-7),
+                icon: const Icon(Icons.chevron_left, size: 18),
               ),
-            ),
+              _DateTitle(
+                label: _weekRangeLabel(weekStart, weekEnd),
+                onTap: _pickAnchorDate,
+              ),
+              IconButton(
+                key: const Key('schedule-next-week'),
+                tooltip: '下一周',
+                style: TsButtons.icon(size: TsSizes.compactIconSize),
+                onPressed: () => _shiftWeek(7),
+                icon: const Icon(Icons.chevron_right, size: 18),
+              ),
+              // 0.5.2 任务 09：「本周」只缩小可见按钮（内边距/高度），用
+              // MaterialTapTargetSize.padded 保留 48dp 点击热区与跳回本周行为。
+              OutlinedButton(
+                key: const Key('schedule-this-week'),
+                style: TsButtons.outline(height: TsSizes.compactIconSize).copyWith(
+                  padding: const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                onPressed: () {
+                  final wall = _nowWall;
+                  _selectDate(wall);
+                },
+                child: const Text('本周', style: TextStyle(fontSize: 12)),
+              ),
+            ],
           ),
-          BezierMenuSelect<String>(
-            key: const Key('schedule-category-filter'),
-            label: _categoryLabel,
-            width: 132,
-            dense: true,
-            menuWidth: 168,
-            items: <BezierMenuItem<String>>[
-              for (final option in const <(String, String)>[
-                ('all', '全部分类'),
-                ('work', '工作'),
-                ('study', '学习'),
-                ('life', '生活'),
-              ])
-                BezierMenuItem(
-                  value: option.$1,
-                  label: option.$2,
-                  selected: _categoryFilter == option.$1,
+          const SizedBox(height: 6),
+          TsFilterRow(
+            controls: (controlWidth) => <Widget>[
+              TsFilterSearchField(
+                fieldKey: const Key('schedule-search'),
+                controller: _search,
+                onChanged: (_) => setState(() {}),
+                width: controlWidth,
+              ),
+              BezierMenuSelect<String>(
+                key: const Key('schedule-category-filter'),
+                label: _categoryLabel,
+                width: controlWidth,
+                // 弹出项内容宽度可单独适配长标题，不受触发器宽度限制。
+                menuWidth: 200,
+                items: <BezierMenuItem<String>>[
+                  for (final option in const <(String, String)>[
+                    ('all', '全部分类'),
+                    ('work', '工作'),
+                    ('study', '学习'),
+                    ('life', '生活'),
+                  ])
+                    BezierMenuItem(
+                      value: option.$1,
+                      label: option.$2,
+                      selected: _categoryFilter == option.$1,
+                    ),
+                ],
+                onSelected: _selectCategory,
+              ),
+              BezierMenuSelect<String>(
+                key: const Key('schedule-linked-filter'),
+                label: _linkLabel,
+                width: controlWidth,
+                menuWidth: 260,
+                items: <BezierMenuItem<String>>[
+                  BezierMenuItem(
+                    value: 'all',
+                    label: '全部关联',
+                    selected: _linkFilter == 'all',
+                  ),
+                  BezierMenuItem(
+                    value: 'none',
+                    label: '未关联',
+                    selected: _linkFilter == 'none',
+                  ),
+                  for (final option in widget.conversations)
+                    BezierMenuItem(
+                      value: option.id,
+                      label: option.title,
+                      selected: _linkFilter == option.id,
+                    ),
+                ],
+                onSelected: _selectLink,
+              ),
+            ],
+            trailing: <Widget>[
+              if (widget.currentConversationId != null)
+                // 复选框与筛选行居中对齐，行高取与选择框相同的控件高度，
+                // 不因 Checkbox 自带热区把整行撑高。
+                Builder(
+                  builder: (context) => SizedBox(
+                    height: TsFilterControls.heightFor(context),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Checkbox(
+                          key: const Key('schedule-only-current'),
+                          value: _onlyCurrent,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          onChanged: (value) =>
+                              setState(() => _onlyCurrent = value ?? false),
+                        ),
+                        const Text('仅当前会话',
+                            style: TextStyle(fontSize: 12)),
+                      ],
+                    ),
+                  ),
                 ),
             ],
-            onSelected: _selectCategory,
           ),
-          BezierMenuSelect<String>(
-            key: const Key('schedule-linked-filter'),
-            label: _linkLabel,
-            width: 176,
-            dense: true,
-            menuWidth: 240,
-            items: <BezierMenuItem<String>>[
-              BezierMenuItem(
-                value: 'all',
-                label: '全部关联',
-                selected: _linkFilter == 'all',
-              ),
-              BezierMenuItem(
-                value: 'none',
-                label: '未关联',
-                selected: _linkFilter == 'none',
-              ),
-              for (final option in widget.conversations)
-                BezierMenuItem(
-                  value: option.id,
-                  label: option.title,
-                  selected: _linkFilter == option.id,
-                ),
-            ],
-            onSelected: _selectLink,
-          ),
-          if (widget.currentConversationId != null)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Checkbox(
-                  key: const Key('schedule-only-current'),
-                  value: _onlyCurrent,
-                  visualDensity: VisualDensity.compact,
-                  onChanged: (value) =>
-                      setState(() => _onlyCurrent = value ?? false),
-                ),
-                const Text('仅当前会话', style: TextStyle(fontSize: 12)),
-              ],
-            ),
         ],
       ),
     );

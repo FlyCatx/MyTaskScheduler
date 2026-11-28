@@ -161,28 +161,39 @@ class ScheduleDetailDialog extends StatelessWidget {
               const SizedBox(height: 8),
               ...rows,
               const SizedBox(height: 8),
-              TsDialogActions(
-                actions: [
-                  if (onDelete != null)
-                    TsDialogAction(
-                      key: const Key('schedule-detail-delete'),
-                      label: '删除',
-                      role: TsDialogActionRole.leading,
+              // 底部操作组：删除紧邻“编辑日程”左侧，同组右下角排列。
+              // 两者使用同一按钮组件与视觉规格（描边/圆角/字号/内边距/高度），
+              // 宽度随文案；Row 子顺序 = 键盘焦点顺序 = 视觉顺序。
+              // 用 Wrap 兜底窄窗/大字号：放不下时整组换行，仍保持右对齐。
+              Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: TsSizes.gapInGroup,
+                  runSpacing: TsSizes.gapInGroup,
+                  children: [
+                    if (onDelete != null)
+                      OutlinedButton(
+                        key: const Key('schedule-detail-delete'),
+                        style: TsButtons.outline(),
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          onDelete!();
+                        },
+                        child: const Text('删除'),
+                      ),
+                    OutlinedButton(
+                      key: const Key('schedule-detail-edit'),
+                      style: TsButtons.outline(),
                       onPressed: () {
                         Navigator.of(context).pop();
-                        onDelete!();
+                        onEdit();
                       },
+                      child: const Text('编辑日程'),
                     ),
-                  TsDialogAction(
-                    key: const Key('schedule-detail-edit'),
-                    label: '编辑日程',
-                    role: TsDialogActionRole.secondary,
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      onEdit();
-                    },
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),

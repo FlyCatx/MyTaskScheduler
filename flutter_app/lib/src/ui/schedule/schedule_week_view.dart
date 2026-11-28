@@ -1,4 +1,4 @@
-// 日程周视图（任务 11）：左侧紧凑月历导航 + 右侧一周七列时间轴。
+// 日程周视图：左侧紧凑月历导航 + 右侧一周七列时间轴。
 //
 // 交互与规则：
 //   * 按应用当地周一开头；左侧小点表示当天有日程；点日期定位到对应周与日期；
@@ -22,7 +22,6 @@ import '../../state/ics/ics_timezones.dart' show IcsTimeZoneResolver;
 import '../../state/schedule/schedule_expander.dart'
     show ScheduleOccurrence, dateKeyOfWall, wallOf;
 import '../theme.dart';
-import '../widgets/bezier_ui.dart';
 
 /// 周视图里只读绘制的任务时段（由组合根从当前甘特排程构造，不持久化）。
 class ScheduleTaskTime {
@@ -556,6 +555,15 @@ class _WeekTimeline extends StatelessWidget {
     final allDayRows = _layoutAllDay(days, occurrences);
     final allDayHeight = math.max(34.0, 24.0 + allDayRows.laneCount * 22.0);
 
+    // 空态判断只使用“当前显示周 + 已应用的筛选 + 任务时段开关”后的可见数据：
+    // 定时片段、全天条目、跨日裁剪片段、以及（开关打开时的）任务时段块。
+    // 任一可见块存在就移除提示，避免提示叠在任务标题/事件/时间刻度上。
+    final hasVisibleOccurrence = timed.isNotEmpty || allDayRows.bars.isNotEmpty;
+    final hasVisibleTaskLayer = showTaskLayer && taskBlocks.isNotEmpty;
+    final showWeekEmpty = showEmptyMessage &&
+        !hasVisibleOccurrence &&
+        !hasVisibleTaskLayer;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -637,6 +645,8 @@ class _WeekTimeline extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               return SingleChildScrollView(
+                // 底部留一点滚动余量：最后一个整点标签/横线不会被视图边缘裁掉。
+                padding: const EdgeInsets.only(bottom: 6),
                 child: SizedBox(
                   height: contentHeight,
                   child: Row(
@@ -650,9 +660,18 @@ class _WeekTimeline extends StatelessWidget {
                             for (var hour = startHour; hour <= endHour; hour++)
                               Positioned(
                                 right: 6,
-                                top: (hour - startHour) * _hourHeight - 6,
+                                // 首末刻度不能越出时间轴：首行贴顶、末行上移一行文字，
+                                // 否则会被 SizedBox/Stack 裁掉半截（0.5.1 任务 09）。
+                                top: math.max(
+                                  0.0,
+                                  math.min(
+                                    (hour - startHour) * _hourHeight - 6,
+                                    contentHeight - 14,
+                                  ),
+                                ),
                                 child: Text(
                                   '${hour.toString().padLeft(2, '0')}:00',
+                                  key: Key('schedule-hour-label-$hour'),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     color: TsColors.textFaint,
@@ -767,29 +786,26 @@ class _WeekTimeline extends StatelessWidget {
                                           onSelectOccurrence(layout.occurrence),
                                     ),
                                   ),
-                                if (showEmptyMessage)
+                                if (showWeekEmpty)
                                   Positioned.fill(
+                                    // 空态是“说明”，不是一条 13:00 的事件：用顶部
+                                    // 纯文字提示，不加事件样式的填充/描边卡片；
+                                    // IgnorePointer 保证点击仍穿透到空档（预填可用），
+                                    // 且仅在没有可见日程/任务时段时出现，不遮挡任何块。
                                     child: IgnorePointer(
-                                      child: Center(
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 10,
-                                          ),
-                                          decoration: bezierDecoration(
-                                            color: TsColors.surface,
-                                            radius: 10,
-                                            border: Border.all(
-                                              color: TsColors.border,
-                                            ),
-                                          ),
+                                      child: Align(
+                                        alignment: Alignment.topCenter,
+                                        child: Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 14),
                                           child: Text(
                                             emptyMessage,
                                             key: const Key(
                                                 'schedule-week-empty'),
+                                            textAlign: TextAlign.center,
                                             style: TextStyle(
-                                              fontSize: 12,
-                                              color: TsColors.textSecondary,
+                                              fontSize: 11.5,
+                                              color: TsColors.textFaint,
                                             ),
                                           ),
                                         ),

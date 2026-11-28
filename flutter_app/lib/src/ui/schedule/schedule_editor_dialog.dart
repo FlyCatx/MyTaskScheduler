@@ -1,4 +1,4 @@
-// 日程新建/编辑弹窗（0.5.0 任务 10，与任务 09/11 共用）。
+// 日程新建/编辑弹窗（与日程列表/周视图共用）。
 //
 // 交互要点：
 //   * 删除常驻“精确到分钟……最多跨一天”与“其他会话的排程会避开这段”说明，
@@ -29,6 +29,7 @@ import '../../state/schedule/schedule_expander.dart'
     show ScheduleOccurrence, wallOf;
 import '../../state/schedule/schedule_timezones.dart';
 import '../theme.dart';
+import '../widgets/bezier_menu.dart';
 import '../widgets/bezier_ui.dart';
 import '../widgets/date_range_picker.dart' show DatePickerField;
 import 'schedule_timezone_picker.dart';
@@ -992,49 +993,53 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
-                key: const Key('schedule-category'),
-                initialValue: _category,
-                style: TextStyle(fontSize: 12.5, color: TsColors.textPrimary),
-                decoration: const InputDecoration(labelText: '分类'),
-                items: <DropdownMenuItem<String>>[
-                  const DropdownMenuItem(value: '', child: Text('未分类')),
+              child: BezierMenuFormField<String>(
+                fieldKey: const Key('schedule-category'),
+                label: '分类',
+                valueLabel: _categoryValueLabel,
+                items: <BezierMenuItem<String>>[
+                  BezierMenuItem(
+                    value: '',
+                    label: '未分类',
+                    selected: _category.isEmpty,
+                  ),
                   for (final category in ScheduleCategory.values)
-                    DropdownMenuItem(
+                    BezierMenuItem(
                       value: category.wireName,
-                      child: Text(category.label),
+                      label: category.label,
+                      selected: category.wireName == _category,
                     ),
                 ],
-                onChanged: (value) => setState(() {
-                  _category = value ?? '';
+                onSelected: (value) => setState(() {
+                  _category = value;
                   _dirty = true;
                 }),
               ),
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: DropdownButtonFormField<String>(
-                key: const Key('schedule-linked'),
-                initialValue: _linkedConversationId,
-                isExpanded: true,
-                style: TextStyle(fontSize: 12.5, color: TsColors.textPrimary),
-                decoration: const InputDecoration(labelText: '关联会话（可选）'),
-                items: <DropdownMenuItem<String>>[
-                  const DropdownMenuItem(value: '', child: Text('不关联')),
+              child: BezierMenuFormField<String>(
+                fieldKey: const Key('schedule-linked'),
+                label: '关联会话（可选）',
+                valueLabel: _linkedConversationValueLabel,
+                menuWidth: 320,
+                items: <BezierMenuItem<String>>[
+                  BezierMenuItem(
+                    value: '',
+                    label: '不关联',
+                    selected: _linkedConversationId.isEmpty,
+                  ),
                   for (final option in widget.conversations)
-                    DropdownMenuItem(
+                    BezierMenuItem(
                       value: option.id,
-                      child: Text(
-                        option.statusLabel == null
-                            ? option.title
-                            : '${option.title}（${option.statusLabel}）',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      label: option.statusLabel == null
+                          ? option.title
+                          : '${option.title}（${option.statusLabel}）',
+                      selected: option.id == _linkedConversationId,
                     ),
                 ],
-                onChanged: (value) => setState(() {
-                  final next = value ?? '';
+                onSelected: (value) => setState(() {
+                  final next = value;
                   if (next != _linkedConversationId) {
                     // 换会话清除不匹配的任务引用，并重新只读加载该会话任务。
                     _linkedTaskId = '';
@@ -1106,7 +1111,7 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                 child: _clockField(
                   key: const Key('schedule-start-time'),
                   controller: _timedStartClock,
-                  label: '开始',
+                  label: '开始时间',
                 ),
               ),
             ],
@@ -1128,7 +1133,7 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                 child: _clockField(
                   key: const Key('schedule-end-time'),
                   controller: _timedEndClock,
-                  label: '结束',
+                  label: '结束时间',
                 ),
               ),
             ],
@@ -1228,7 +1233,11 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
             ],
           ),
         ],
-        _sectionLabel('备注与时区'),
+        // 0.5.2 任务 01：重复区块与「备注与时区」折叠行之间用与相邻区块一致的
+        // 垂直间距（14），“重复”标签仍紧贴自己的选项行。
+        const SizedBox(height: 14),
+        // 只有一个可展开标题「备注与时区」（0.5.1 任务 09：去掉外层重复的
+        // section 标题与内部折叠标题叠加）。
         _notesAndTimezoneSection(),
         if (_error != null) _errorBanner(),
       ],
@@ -1316,7 +1325,7 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                 child: _clockField(
                   key: const Key('schedule-start-time'),
                   controller: _timedStartClock,
-                  label: '开始',
+                  label: '开始时间',
                 ),
               ),
             ],
@@ -1338,7 +1347,7 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                 child: _clockField(
                   key: const Key('schedule-end-time'),
                   controller: _timedEndClock,
-                  label: '结束',
+                  label: '结束时间',
                 ),
               ),
             ],
@@ -1365,19 +1374,31 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
     _refreshConflicts();
   }
 
+  /// 表单下拉当前值文案（标签在上、值在触发器里，与共享菜单一致）。
+  String get _categoryValueLabel =>
+      ScheduleCategory.parse(_category)?.label ?? '未分类';
+
+  String get _linkedConversationValueLabel {
+    for (final option in widget.conversations) {
+      if (option.id == _linkedConversationId) {
+        return option.statusLabel == null
+            ? option.title
+            : '${option.title}（${option.statusLabel}）';
+      }
+    }
+    return '不关联';
+  }
+
+  String _linkedTaskValueLabel(String value) {
+    for (final task in _taskOptions) {
+      if (task.id == value) {
+        return task.done ? '${task.title}（已完成）' : task.title;
+      }
+    }
+    return '不关联任务';
+  }
+
   Widget _taskField() {
-    final options = <DropdownMenuItem<String>>[
-      const DropdownMenuItem<String>(value: '', child: Text('不关联任务')),
-      for (final task in _taskOptions)
-        DropdownMenuItem<String>(
-          value: task.id,
-          child: Text(
-            task.done ? '${task.title}（已完成）' : task.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-    ];
     final value = _taskOptions.any((task) => task.id == _linkedTaskId)
         ? _linkedTaskId
         : '';
@@ -1388,19 +1409,30 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
         children: [
           KeyedSubtree(
             key: ValueKey<String>('tasks-${_taskOptions.length}-$value'),
-            child: DropdownButtonFormField<String>(
-              key: const Key('schedule-linked-task'),
-              initialValue: value,
-              isExpanded: true,
-              style: TextStyle(fontSize: 12.5, color: TsColors.textPrimary),
-              decoration: const InputDecoration(labelText: '关联任务（可选）'),
-              items: options,
-              onChanged: _taskLoading
-                  ? null
-                  : (selected) => setState(() {
-                        _linkedTaskId = selected ?? '';
-                        _dirty = true;
-                      }),
+            // 共享菜单表单控件：选项使用统一的灰底活动行与选中对勾。
+            child: BezierMenuFormField<String>(
+              fieldKey: const Key('schedule-linked-task'),
+              label: '关联任务（可选）',
+              valueLabel: _linkedTaskValueLabel(value),
+              menuWidth: 320,
+              enabled: !_taskLoading,
+              items: <BezierMenuItem<String>>[
+                BezierMenuItem(
+                  value: '',
+                  label: '不关联任务',
+                  selected: value.isEmpty,
+                ),
+                for (final task in _taskOptions)
+                  BezierMenuItem(
+                    value: task.id,
+                    label: task.done ? '${task.title}（已完成）' : task.title,
+                    selected: task.id == value,
+                  ),
+              ],
+              onSelected: (selected) => setState(() {
+                _linkedTaskId = selected;
+                _dirty = true;
+              }),
             ),
           ),
           if (_taskLoading)
@@ -1449,22 +1481,27 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
             ScheduleReminderKind.dayBefore,
           ];
     final value = _allDay ? _allDayReminder : _timedReminder;
-    // 定时/全天两套提醒选项互斥；分支切换时重建 FormField，避免内部旧值不在新选项里。
+    final safeValue =
+        options.contains(value) ? value : ScheduleReminderKind.none;
+    // 定时/全天两套提醒选项互斥；分支切换时重建表单控件，避免旧值不在新选项里。
     // 只保留一个字段标签（含“应用运行期间”限制），不再有重复的“提醒”区块标题。
+    // 下拉选项使用共享菜单（与全局菜单选中/焦点样式一致），替换原 DropdownButton。
     return KeyedSubtree(
       key: ValueKey<bool>(_allDay),
-      child: DropdownButtonFormField<ScheduleReminderKind>(
-        key: const Key('schedule-reminder'),
-        initialValue:
-            options.contains(value) ? value : ScheduleReminderKind.none,
-        style: TextStyle(fontSize: 12.5, color: TsColors.textPrimary),
-        decoration: const InputDecoration(labelText: '提醒（应用运行期间）'),
-        items: <DropdownMenuItem<ScheduleReminderKind>>[
+      child: BezierMenuFormField<ScheduleReminderKind>(
+        fieldKey: const Key('schedule-reminder'),
+        label: '提醒（应用运行期间）',
+        valueLabel: safeValue.label,
+        menuWidth: 240,
+        items: <BezierMenuItem<ScheduleReminderKind>>[
           for (final option in options)
-            DropdownMenuItem(value: option, child: Text(option.label)),
+            BezierMenuItem(
+              value: option,
+              label: option.label,
+              selected: option == safeValue,
+            ),
         ],
-        onChanged: (selected) => setState(() {
-          final next = selected ?? ScheduleReminderKind.none;
+        onSelected: (next) => setState(() {
           if (_allDay) {
             _allDayReminder = next;
           } else {
