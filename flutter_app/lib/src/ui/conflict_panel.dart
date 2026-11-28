@@ -236,8 +236,9 @@ class _ConflictDetailsDialogState extends State<_ConflictDetailsDialog> {
       final previous = _snapshot.stamp.label;
       setState(() {
         _snapshot = current;
-        _staleMessage = '日历在预览期间已变化（$previous → ${current.stamp.label}），'
-            '已重新计算，请重新确认建议；不会用过期建议覆盖新数据。';
+        // 只陈述用户需要的事实：数据变了、已重新计算、需要重新确认。
+        _staleMessage = '日历已变化（$previous → ${current.stamp.label}），'
+            '已重新计算，请重新确认建议。';
         _errorMessage = null;
         _recompute();
       });
@@ -261,7 +262,7 @@ class _ConflictDetailsDialogState extends State<_ConflictDetailsDialog> {
     if (!stillExists) {
       setState(() {
         _busy = false;
-        _staleMessage = '该冲突已不存在（数据已变化），建议已失效；不会应用过期建议。';
+        _staleMessage = '该冲突已不存在（数据已变化），建议已失效，已重新计算。';
         _recompute();
       });
       return;

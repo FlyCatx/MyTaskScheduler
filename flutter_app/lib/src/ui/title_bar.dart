@@ -10,6 +10,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app_info.dart';
 import 'desktop_window.dart';
 import 'edit_commands.dart';
 import 'theme.dart';
@@ -153,11 +154,12 @@ class _AppTitleBarState extends State<AppTitleBar> {
       context: context,
       globalPosition: origin,
       width: 232,
-      items: const [
-        BezierMenuItem(value: 'about', label: '关于 TaskScheduler'),
+      items: [
+        const BezierMenuItem(value: 'about', label: '关于 $kAppName'),
         // 检查更新尚未实现：灰色禁用，没有点击处理，也不发网络请求。
-        BezierMenuItem(value: 'update', label: '检查更新…', enabled: false),
-        BezierMenuItem(
+        const BezierMenuItem(
+            value: 'update', label: '检查更新…', enabled: false),
+        const BezierMenuItem(
             value: 'exit', label: '退出', dividerBefore: true, danger: true),
       ],
     );

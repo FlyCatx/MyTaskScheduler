@@ -94,8 +94,8 @@ class Composer extends StatefulWidget {
   final bool useCustomBindings;
   final KeyChord? sendChord;
 
-  /// 材料超过单次请求上限时的常驻说明（含“用分块分析发送”
-  /// 的可执行提示）。null = 材料在预算内，不占空间。
+  /// 材料超过单次请求上限时的常驻说明（含“用分块分析发送”的可执行提示）。
+  /// null = 材料在预算内，不占空间。
   final String? materialNotice;
 
   const Composer({

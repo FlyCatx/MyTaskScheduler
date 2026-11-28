@@ -5,14 +5,14 @@
 // match the reference design but are intentionally inert (light grey, no interaction),
 // so the UI does not pretend to have features it does not have.
 //
-// The menu is an explicit OverlayEntry rather than showMenu(): showMenu needs a
-// pre-computed rectangle, and getting "hug the button, open upwards" out of it produced
-// a tall empty popup floating far above the entry with a drop shadow. Owning the overlay
-// makes the anchor exact and lets us drop the shadow.
+// 0.5.2 任务 02：菜单改用与全应用一致的共享菜单（`showBezierMenu`）：外壳圆角裁剪、
+// 中性灰活动行、首/中/尾圆角、禁用项跳过高亮；锚点用按钮矩形，靠近窗口底部时自动
+// 向上展开，保持“紧贴按钮上方、无阴影”的既有体验。
 
 import 'package:flutter/material.dart';
 
 import '../app_info.dart';
+import './widgets/bezier_menu.dart';
 import './widgets/bezier_ui.dart';
 import 'theme.dart';
 
@@ -46,7 +46,8 @@ class _UserMenuButtonState extends State<UserMenuButton> {
                 ? TsColors.border.withValues(alpha: 0.45)
                 : TsColors.surfaceAlt,
             radius: 12,
-            border: Border.all(color: _hover ? TsColors.border : Colors.transparent),
+            border: Border.all(
+                color: _hover ? TsColors.border : Colors.transparent),
           ),
           child: Row(
             children: [
@@ -77,150 +78,43 @@ class _UserMenuButtonState extends State<UserMenuButton> {
     );
   }
 
-  /// Opens the menu directly above the entry, left-aligned with it.
-  void _showMenu(BuildContext context) {
+  /// Opens the shared menu anchored to the entry; it flips above the button when there
+  /// is not enough room below (the button sits at the window's bottom-left).
+  Future<void> _showMenu(BuildContext context) async {
     final box = context.findRenderObject() as RenderBox?;
-    final overlay = Overlay.of(context);
-    final overlayBox = overlay.context.findRenderObject() as RenderBox?;
+    final overlayBox =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize || overlayBox == null) return;
     // Anchor in OVERLAY coordinates: MediaQuery height and the overlay's actual height
     // can disagree (embedded hosts, test surfaces), and using the wrong one pushes the
     // menu off-screen.
     final origin = box.localToGlobal(Offset.zero, ancestor: overlayBox);
-    final overlayHeight = overlayBox.size.height;
-    const menuWidth = 208.0;
-    const gap = 6.0;
-
-    late final OverlayEntry entry;
-    var closed = false;
-    void close() {
-      if (closed) return;
-      closed = true;
-      entry.remove();
-    }
-
-    void openSettings() {
-      close();
-      widget.onOpenSettings();
-    }
-
-    entry = OverlayEntry(
-      builder: (context) {
-        return Stack(
-          children: [
-            // Click-outside catcher.
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: close,
-                child: const SizedBox.expand(),
-              ),
-            ),
-            Positioned(
-              left: origin.dx,
-              // Anchored to the button's top edge: the menu grows upward from here.
-              bottom: overlayHeight - origin.dy + gap,
-              width: menuWidth,
-              child: _MenuPanel(
-                onSettings: openSettings,
-                onDismiss: close,
-              ),
-            ),
-          ],
-        );
-      },
-    );
-    overlay.insert(entry);
-  }
-}
-
-class _MenuPanel extends StatelessWidget {
-  final VoidCallback onSettings;
-  final VoidCallback onDismiss;
-
-  const _MenuPanel({required this.onSettings, required this.onDismiss});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: TsColors.surface,
-      // Flat by design: a hairline border instead of a drop shadow.
-      elevation: 0,
-      shape: const BezierRoundedRectangleBorder(radius: 12),
-      clipBehavior: Clip.antiAlias,
-      child: Container(
-        decoration: bezierDecoration(
-          radius: 12,
-          border: Border.all(color: TsColors.border),
+    final selected = await showBezierMenu<String>(
+      context: context,
+      globalPosition: origin,
+      anchorRect: origin & box.size,
+      width: 208,
+      items: const <BezierMenuItem<String>>[
+        BezierMenuItem(
+          value: 'settings',
+          label: '设置',
+          icon: Icons.settings_outlined,
         ),
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _MenuRow(
-              icon: Icons.settings_outlined,
-              label: '设置',
-              onTap: onSettings,
-            ),
-            const _MenuRow(icon: Icons.send_outlined, label: '意见反馈'),
-            const _MenuRow(icon: Icons.logout, label: '退出登录'),
-          ],
+        // 参照原设计保留但不可用：不假装有反馈/登录功能。
+        BezierMenuItem(
+          value: 'feedback',
+          label: '意见反馈',
+          icon: Icons.send_outlined,
+          enabled: false,
         ),
-      ),
+        BezierMenuItem(
+          value: 'logout',
+          label: '退出登录',
+          icon: Icons.logout,
+          enabled: false,
+        ),
+      ],
     );
+    if (selected == 'settings') widget.onOpenSettings();
   }
 }
-
-/// One menu row. When [onTap] is null the row is inert: light grey, no ripple, no
-/// hover highlight — it only exists to match the reference design.
-class _MenuRow extends StatefulWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-
-  const _MenuRow({required this.icon, required this.label, this.onTap});
-
-  @override
-  State<_MenuRow> createState() => _MenuRowState();
-}
-
-class _MenuRowState extends State<_MenuRow> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onTap != null;
-    final color = enabled ? TsColors.textPrimary : TsColors.textFaint;
-    final content = Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: enabled && _hover
-          ? bezierDecoration(color: TsColors.surfaceAlt, radius: 8)
-          : null,
-      child: Row(
-        children: [
-          Icon(widget.icon, size: 17, color: color),
-          const SizedBox(width: 10),
-          Text(widget.label, style: TextStyle(fontSize: 13, color: color)),
-        ],
-      ),
-    );
-
-    if (!enabled) {
-      // Inert: no pointer, no ripple, no hover feedback.
-      return IgnorePointer(child: content);
-    }
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: content,
-      ),
-    );
-  }
-}
-

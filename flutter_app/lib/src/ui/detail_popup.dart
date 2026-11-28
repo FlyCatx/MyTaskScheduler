@@ -57,12 +57,13 @@ class DetailPopupGeometry {
 
 /// 详情浮窗的纯定位算法（无 BuildContext，便于单元测试）。
 ///
-/// 规则：
+/// 规则（0.5.2 任务 06）：
 ///   * 宽度：沿用原有 400 上限与水平优先级（优先放右侧，放不下换左侧，再贴边）；
-///   * 高度：`min(kTaskDetailMaxHeight, 当前窗口内容区可用高度)`，并预留主题边距；
-///   * 首行/上半区：卡片顶边贴任务行向下展开；
-///   * 末行/下半区：先把整卡平移进入视口（底边贴任务行底边），再收缩可用高度——
-///     这样最后一行长任务不需要用户滚动窗口就能看到关闭键与操作区。
+///   * 高度：`min(kTaskDetailMaxHeight, 当前工作区可用高度)`，并预留主题边距；
+///   * 优先在任务行下方展开；下方空间不足以放下卡片时**先尝试上方**（底边贴任务行
+///     顶边）；上下都不足时才平移进工作区边界并收缩可用高度——避免卡片越过窗口或
+///     被底部输入区裁掉；
+///   * 只有内容超过该高度时才滚动正文（由卡片内部的 SingleChildScrollView 决定）。
 DetailPopupGeometry computeDetailPopupGeometry({
   required Size viewport,
   Rect? anchor,
@@ -88,44 +89,52 @@ DetailPopupGeometry computeDetailPopupGeometry({
   }
   left = left.clamp(margin, maxLeft).toDouble();
 
-  final maxAvailableHeight =
-      math.max(80.0, viewport.height - headerZone - margin);
+  // 工作区里最多能给出的卡片高度（不超过 480）。
+  final desired = math.min(
+    maxHeightLimit,
+    math.max(80.0, viewport.height - headerZone - margin * 2),
+  );
   if (anchor == null) {
     return DetailPopupGeometry(
       left: left,
       width: width,
-      maxHeight: math.min(maxHeightLimit, maxAvailableHeight),
+      maxHeight: desired,
       top: headerZone,
     );
   }
 
-  final spaceBelow = viewport.height - anchor.bottom - margin;
-  final spaceAbove = anchor.top - headerZone - margin;
-  // 优先向下展开；下半区（末行）改为底边对齐，先整卡上移再收缩可用高度。
-  if (spaceBelow >= spaceAbove) {
-    final top = (anchor.top - 8)
-        .clamp(headerZone, math.max(headerZone, viewport.height - margin - 120))
-        .toDouble();
-    final available = viewport.height - margin - top;
+  final downTop = (anchor.top - 8)
+      .clamp(headerZone, math.max(headerZone, viewport.height - margin - 120))
+      .toDouble();
+  final downAvailable = viewport.height - margin - downTop;
+  final aboveTop = anchor.top - 8;
+  final aboveAvailable = aboveTop - headerZone - margin;
+
+  // 下方够用（至少能放下一张可读高度的卡片）：向下展开。
+  if (downAvailable >= math.min(desired, 240.0)) {
     return DetailPopupGeometry(
       left: left,
       width: width,
-      maxHeight: math.min(maxHeightLimit, math.max(80.0, available)),
-      top: top,
+      maxHeight: math.min(desired, math.max(80.0, downAvailable)),
+      top: downTop,
     );
   }
-
-  final cardBottom = (anchor.bottom + 8).clamp(
-    math.min(viewport.height - margin, headerZone + 120),
-    viewport.height - margin,
-  ).toDouble();
-  final bottomInset = viewport.height - cardBottom;
-  final available = cardBottom - headerZone - margin;
+  // 下方不足：先尝试上方（卡片底边贴任务行顶边，不遮住锚点行）。
+  if (aboveAvailable >= math.min(desired, 240.0)) {
+    final bottomInset = viewport.height - aboveTop;
+    return DetailPopupGeometry(
+      left: left,
+      width: width,
+      maxHeight: math.min(maxHeightLimit, aboveAvailable),
+      bottom: bottomInset,
+    );
+  }
+  // 上下都不足（极矮窗口）：平移进工作区，正文滚动。
   return DetailPopupGeometry(
     left: left,
     width: width,
-    maxHeight: math.min(maxHeightLimit, math.max(80.0, available)),
-    bottom: bottomInset,
+    maxHeight: desired,
+    top: headerZone,
   );
 }
 
@@ -149,7 +158,18 @@ class TaskDetailCard extends StatelessWidget {
   /// 0.5.0（任务 01/13）：它放在**固定底栏**里，不随正文滚动，因此任务 13 的开始/
   /// 暂停/结束/延长按钮始终可达。由接线方构造，卡片本身不依赖计时控制器；
   /// null = 本构建未启用执行计时。
+  ///
+  /// 0.5.2（任务 06）：这里只放**操作按钮**（开始/暂停/结束/完成/手工补记等）；
+  /// 实际耗时/剩余建议/有效截止等文字通过 [executionStats] 放进可滚动正文。
   final Widget? executionSection;
+
+  /// 0.5.2（任务 06）：执行与实际耗时的文字区（实际耗时、待校正、剩余建议、
+  /// 有效截止等），与预计工时/截止/执行步骤共用正文滚动区；null = 不显示。
+  final Widget? executionStats;
+
+  /// 0.5.1：任务所属大任务名称；null = 本版本没有分组功能（旧数据），不显示。
+  /// 传入「未分组」时会明确显示归属为空，便于用户在详情里确认。
+  final String? groupName;
 
   const TaskDetailCard({
     super.key,
@@ -161,6 +181,8 @@ class TaskDetailCard extends StatelessWidget {
     this.onEdit,
     this.onCycleCondition,
     this.executionSection,
+    this.executionStats,
+    this.groupName,
   });
 
   @override
@@ -185,11 +207,11 @@ class TaskDetailCard extends StatelessWidget {
                   children: [
                     _header(),
                     Divider(height: 1, thickness: 1, color: TsColors.border),
-                    // 正文：唯一可滚动的区域；短内容按内容自然收紧。
+                    // 正文：唯一可滚动的区域；短内容按内容自然收紧、只有超出剩余
+                    // 高度时才滚动。切换任务时由 [_DetailBodyScroll] 回到起点。
                     Flexible(
-                      child: SingleChildScrollView(
-                        key: const Key('task-detail-body'),
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: _DetailBodyScroll(
+                        taskId: task.id,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: _body(context),
@@ -198,7 +220,8 @@ class TaskDetailCard extends StatelessWidget {
                     ),
                     if (executionSection != null) ...[
                       Divider(height: 1, thickness: 1, color: TsColors.border),
-                      // 固定操作区：任务 13 开始/暂停/结束等按钮常驻底栏。
+                      // 固定操作区：任务 13 开始/暂停/结束等按钮常驻底栏，
+                      // 不随正文滚动，也不会覆盖正文。
                       ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: math.max(80.0, maxHeight * 0.5),
@@ -206,22 +229,7 @@ class TaskDetailCard extends StatelessWidget {
                         child: SingleChildScrollView(
                           key: const Key('task-detail-footer'),
                           padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '执行与实际耗时',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: TsColors.textFaint,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              executionSection!,
-                            ],
-                          ),
+                          child: executionSection!,
                         ),
                       ),
                     ],
@@ -267,6 +275,7 @@ class TaskDetailCard extends StatelessWidget {
               const Spacer(),
               if (canEdit && onEdit != null)
                 TextButton.icon(
+                  key: const Key('task-detail-edit'),
                   onPressed: onEdit,
                   icon: const Icon(Icons.edit_outlined, size: 14),
                   label: const Text('编辑', style: TextStyle(fontSize: 11.5)),
@@ -277,6 +286,30 @@ class TaskDetailCard extends StatelessWidget {
                 ),
             ],
           ),
+          if (groupName != null) ...[
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                Icon(Icons.folder_outlined,
+                    size: 12, color: TsColors.textFaint),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Tooltip(
+                    message: groupName!,
+                    waitDuration: const Duration(milliseconds: 500),
+                    child: Text(
+                      groupName!,
+                      key: const Key('task-detail-group'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11, color: TsColors.textSecondary),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -322,6 +355,11 @@ class TaskDetailCard extends StatelessWidget {
           ],
         ),
       ),
+      if (executionStats != null)
+        _Section(
+          label: '执行与实际耗时',
+          child: executionStats!,
+        ),
       if (task.steps.isNotEmpty)
         _Section(
           label: '执行步骤',
@@ -494,6 +532,53 @@ class _Section extends StatelessWidget {
           child,
         ],
       ),
+    );
+  }
+}
+
+/// 详情正文滚动区：切换任务（taskId 变化）时回到正文起点，避免沿用上一个任务的
+/// 滚动位置；短内容仍按内容自然高度展示（SingleChildScrollView 只在超高时滚动）。
+class _DetailBodyScroll extends StatefulWidget {
+  const _DetailBodyScroll({required this.taskId, required this.child});
+
+  final String taskId;
+  final Widget child;
+
+  @override
+  State<_DetailBodyScroll> createState() => _DetailBodyScrollState();
+}
+
+class _DetailBodyScrollState extends State<_DetailBodyScroll> {
+  final ScrollController _controller =
+      ScrollController(debugLabel: 'task-detail-body');
+
+  @override
+  void didUpdateWidget(covariant _DetailBodyScroll oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.taskId == widget.taskId) return;
+    // 切换任务后从新任务正文起点显示（内容在同一帧已替换）。
+    if (_controller.hasClients) {
+      _controller.jumpTo(0);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controller.hasClients) _controller.jumpTo(0);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      key: const Key('task-detail-body'),
+      controller: _controller,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      child: widget.child,
     );
   }
 }

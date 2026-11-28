@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../model/task_group.dart';
 import '../model/calendar.dart';
 import '../model/display.dart';
 import '../model/session.dart';
@@ -19,6 +20,7 @@ import '../model/timetable.dart';
 import '../state/calendar_planner.dart';
 import '../state/conflict_suggestions.dart';
 import '../state/schedule/schedule_expander.dart' show ScheduleOccurrence;
+import '../state/task_groups.dart' show normalizeGroups;
 import '../state/task_interaction.dart';
 import './widgets/bezier_ui.dart';
 import './widgets/bezier_menu.dart';
@@ -86,6 +88,248 @@ class CalendarActions {
 }
 
 enum CalendarScale { day, week }
+
+/// 未分组任务使用的稳定伪组 ID（不是持久化的真实组）。
+const String kGanttUngroupedGroupId = '__ungrouped__';
+
+/// 甘特图消费的轻量分组描述。
+///
+/// 由 model 层的 [TaskGroup] 适配而来；UI 不直接依赖持久化结构。
+/// 一个任务最多出现在一个组里：重复出现时按“首次声明”归属，避免同一任务被画两次。
+class GanttGroupView {
+  final String id;
+  final String name;
+  final List<String> taskIds;
+
+  const GanttGroupView({
+    required this.id,
+    required this.name,
+    required this.taskIds,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is GanttGroupView &&
+      other.id == id &&
+      other.name == name &&
+      _sameIds(other.taskIds, taskIds);
+
+  @override
+  int get hashCode => Object.hash(id, name, Object.hashAll(taskIds));
+
+  static bool _sameIds(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+}
+
+/// 把版本内的持久化组表适配成甘特视图用的轻量列表。
+///
+/// 复用任务 01 的读路径规范化：丢弃悬空成员、同一任务按组顺序先到先得、
+/// 空组保留；组顺序以 `TaskGroup.order` 为准（normalize 后即列表顺序）。
+/// 旧版本没有 groups 键时返回空列表，界面保持未分组行为。
+List<GanttGroupView> ganttGroupsFromVersion(PlanVersion? version) {
+  final groups = version?.groups;
+  if (version == null || groups == null || groups.isEmpty) {
+    return const <GanttGroupView>[];
+  }
+  final normalized = normalizeGroups(
+    groups,
+    liveTaskIds: version.tasks.map((task) => task.id),
+  );
+  if (normalized.isEmpty) return const <GanttGroupView>[];
+  final indexed = <(int, TaskGroup)>[
+    for (var i = 0; i < normalized.length; i++) (i, normalized[i]),
+  ]..sort((a, b) {
+      final byOrder = a.$2.order.compareTo(b.$2.order);
+      return byOrder != 0 ? byOrder : a.$1.compareTo(b.$1);
+    });
+  return <GanttGroupView>[
+    for (final (_, group) in indexed)
+      GanttGroupView(
+        id: group.id,
+        name: group.name.trim().isEmpty ? '未命名分组' : group.name.trim(),
+        taskIds: group.taskIds,
+      ),
+  ];
+}
+
+/// 一种可见行：说明行、组行或可执行任务行。
+enum GanttRowKind { caption, group, task }
+
+/// 两种甘特视图共用的“唯一可见行顺序”。
+///
+/// 左标签列与时间画布必须按同一份列表渲染，展开/收起时两侧同步；业务计算
+/// （排程输入、冲突、总工时、任务数）不读取本列表，而使用完整的叶子任务集合。
+class GanttRow {
+  final GanttRowKind kind;
+  final String? caption;
+  final GanttGroupView? group;
+  final DisplayTask? task;
+
+  /// 缩进层级：组/说明行为 0，组内子任务与嵌套说明为 1。
+  final int depth;
+
+  /// 未分组伪组（[kGanttUngroupedGroupId]）没有持久化组 ID。
+  final bool isUngrouped;
+
+  final bool expanded;
+
+  const GanttRow.caption(this.caption, {this.depth = 0})
+      : kind = GanttRowKind.caption,
+        group = null,
+        task = null,
+        isUngrouped = false,
+        expanded = true;
+
+  const GanttRow.group(
+    this.group, {
+    required this.expanded,
+    this.isUngrouped = false,
+  })  : kind = GanttRowKind.group,
+        caption = null,
+        task = null,
+        depth = 0;
+
+  const GanttRow.task(this.task, {this.depth = 0})
+      : kind = GanttRowKind.task,
+        caption = null,
+        group = null,
+        isUngrouped = false,
+        expanded = true;
+
+  bool get isCaption => kind == GanttRowKind.caption;
+  bool get isGroup => kind == GanttRowKind.group;
+  bool get isTask => kind == GanttRowKind.task;
+
+  /// 稳定的渲染/测试 ID（与任务/组 ID 分开命名空间）。
+  String get rowId => switch (kind) {
+        GanttRowKind.caption => 'caption:$caption',
+        GanttRowKind.group => 'group:${group!.id}',
+        GanttRowKind.task => 'task:${task!.id}',
+      };
+}
+
+/// 构建唯一可见行顺序（两种甘特视图共用）。
+///
+/// 规则：
+///   * 没有任何分组时保持 0.5.0 的顺序（已排 → 未排期说明+任务 → 已完成说明+任务），
+///     旧计划与旧测试行为不变；
+///   * 有分组时：先按传入顺序渲染真实组行（空组也渲染）；展开后组内子行按
+///     计划建议/显示顺序（`snapshot.order`）排列，与任务清单一致；旧的
+///     “已排/未排/已完成”语义由每个子行的状态文案与颜色继续表达；
+///   * 不属于任何组的任务放进“未分组”伪组，默认展开，保证旧任务可见可编辑；
+///   * 悬空成员（任务 ID 不存在）忽略，不伪造任务，也不把同名任务挂进来；
+///   * 业务输入不经过这里：折叠只改变可见行，不改变冲突/排程/工时/任务数。
+List<GanttRow> buildGanttRows({
+  required DisplaySnapshot snapshot,
+  List<GanttGroupView> groups = const <GanttGroupView>[],
+  required bool Function(String groupId) isExpanded,
+}) {
+  final tasksById = <String, DisplayTask>{
+    for (final task in snapshot.tasks) task.id: task,
+  };
+  final orderIndex = <String, int>{
+    for (var i = 0; i < snapshot.order.length; i++)
+      snapshot.order[i]: i,
+  };
+  int compareTasks(DisplayTask a, DisplayTask b) {
+    final ia = orderIndex[a.id], ib = orderIndex[b.id];
+    if (ia != null && ib != null && ia != ib) return ia.compareTo(ib);
+    if (ia != null && ib == null) return -1;
+    if (ia == null && ib != null) return 1;
+    final byName = a.name.compareTo(b.name);
+    return byName != 0 ? byName : a.id.compareTo(b.id);
+  }
+
+  /// 组内子行：按计划建议/显示顺序（snapshot.order）排列，与任务清单一致。
+  ///
+  /// `TaskGroup.taskIds` 只表达成员集合，不承诺展示排序；旧的“已排/未排/已完成”
+  /// 语义改由每个子行自己的状态文案与颜色表达，不再靠组内重新分节。
+  List<GanttRow> childrenRows(List<DisplayTask> members, {required int depth}) {
+    final ordered = <DisplayTask>[...members]..sort(compareTasks);
+    return <GanttRow>[
+      for (final task in ordered) GanttRow.task(task, depth: depth),
+    ];
+  }
+
+  // 无分组：保留旧顺序与说明文案，避免旧计划/旧入口行为变化。
+  if (groups.isEmpty) {
+    final tasks = <DisplayTask>[...snapshot.tasks]..sort(compareTasks);
+    final scheduled = <DisplayTask>[];
+    final unscheduled = <DisplayTask>[];
+    final done = <DisplayTask>[];
+    for (final task in tasks) {
+      if (task.scheduleState == ScheduleState.completed) {
+        done.add(task);
+      } else if (task.scheduleState == ScheduleState.scheduled) {
+        scheduled.add(task);
+      } else {
+        unscheduled.add(task);
+      }
+    }
+    return <GanttRow>[
+      for (final task in scheduled) GanttRow.task(task),
+      if (unscheduled.isNotEmpty) ...[
+        const GanttRow.caption('未排期'),
+        for (final task in unscheduled) GanttRow.task(task),
+      ],
+      if (done.isNotEmpty) ...[
+        const GanttRow.caption('已完成（历史安排只读，不再占用未来时段）'),
+        for (final task in done) GanttRow.task(task),
+      ],
+    ];
+  }
+
+  final claimed = <String>{};
+  final normalizedGroups = <GanttGroupView>[];
+  final memberTasks = <String, List<DisplayTask>>{};
+  for (final group in groups) {
+    final members = <DisplayTask>[];
+    for (final id in group.taskIds) {
+      final task = tasksById[id];
+      if (task == null) continue; // 悬空引用：忽略，不按同名猜。
+      if (!claimed.add(id)) continue; // 一个任务最多归属一个组。
+      members.add(task);
+    }
+    normalizedGroups.add(GanttGroupView(
+      id: group.id,
+      name: group.name,
+      taskIds: List<String>.unmodifiable(members.map((t) => t.id)),
+    ));
+    memberTasks[group.id] = members;
+  }
+
+  final out = <GanttRow>[];
+  for (final group in normalizedGroups) {
+    final expanded = isExpanded(group.id);
+    out.add(GanttRow.group(group, expanded: expanded));
+    if (expanded) {
+      out.addAll(childrenRows(memberTasks[group.id] ?? const [], depth: 1));
+    }
+  }
+
+  final ungroupedTasks = <DisplayTask>[
+    for (final task in snapshot.tasks)
+      if (!claimed.contains(task.id)) task,
+  ]..sort(compareTasks);
+  if (ungroupedTasks.isNotEmpty) {
+    final ungrouped = GanttGroupView(
+      id: kGanttUngroupedGroupId,
+      name: '未分组',
+      taskIds: List<String>.unmodifiable(ungroupedTasks.map((t) => t.id)),
+    );
+    final expanded = isExpanded(kGanttUngroupedGroupId);
+    out.add(GanttRow.group(ungrouped, expanded: expanded, isUngrouped: true));
+    if (expanded) {
+      out.addAll(childrenRows(ungroupedTasks, depth: 1));
+    }
+  }
+  return out;
+}
 
 enum _DragMode { move, resizeStart, resizeEnd }
 
@@ -234,6 +478,48 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
   /// never re-run the automatic pass in a loop.
   String? _readyVersionId;
 
+  /// 已展开的真实组 ID。默认空集合 = 所有真实组收起，只显示组摘要；
+  /// 新出现/新归组的组自动保持收起，不需要在每个版本变化时重置。
+  final Set<String> _expandedGroupIds = <String>{};
+
+  /// 未分组伪组默认展开：旧计划任务必须一眼可见、可直接编辑。
+  bool _ungroupedExpanded = true;
+
+  bool _groupExpanded(String groupId) => groupId == kGanttUngroupedGroupId
+      ? _ungroupedExpanded
+      : _expandedGroupIds.contains(groupId);
+
+  void _toggleGroup(GanttGroupView group, {required bool isUngrouped}) {
+    setState(() {
+      if (isUngrouped) {
+        _ungroupedExpanded = !_ungroupedExpanded;
+        return;
+      }
+      if (!_expandedGroupIds.add(group.id)) {
+        _expandedGroupIds.remove(group.id);
+      }
+    });
+  }
+
+  /// 任务所属组（真实组或未分组伪组）；无分组时返回 null（旧行顺序）。
+  GanttGroupView? _groupOfTask(String taskId) {
+    final groups = ganttGroupsFromVersion(widget.version);
+    if (groups.isEmpty) return null;
+    final claimed = <String>{};
+    for (final group in groups) {
+      for (final id in group.taskIds) {
+        if (!claimed.add(id)) continue;
+        if (id == taskId) return group;
+      }
+    }
+    // 不属于任何真实组：归入未分组伪组（默认展开，但仍可能被用户收起）。
+    return const GanttGroupView(
+      id: kGanttUngroupedGroupId,
+      name: '未分组',
+      taskIds: <String>[],
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -252,10 +538,33 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
   }
 
   /// 把任务滚动到可见位置并短暂高亮其片段（[TaskInteraction] 的 revealer 实现）。
+  ///
+  /// 定位命中折叠组内的子任务时：先展开所属组，等一帧布局完成后再滚动/高亮，
+  /// 保留当前会话、任务 ID 与片段选择；不改依赖、不重排其他任务。
   void _revealTask(String taskId) {
     if (!mounted) return;
+    final group = _groupOfTask(taskId);
+    final collapsed = group != null && !_groupExpanded(group.id);
+    if (collapsed) {
+      setState(() {
+        if (group.id == kGanttUngroupedGroupId) {
+          _ungroupedExpanded = true;
+        } else {
+          _expandedGroupIds.add(group.id);
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _revealTaskNow(taskId);
+      });
+      return;
+    }
+    _revealTaskNow(taskId);
+  }
+
+  void _revealTaskNow(String taskId) {
+    if (!mounted) return;
     final rows = _buildRows();
-    final row = rows.where((r) => !r.isCaption && r.task?.id == taskId);
+    final row = rows.where((r) => r.isTask && r.task?.id == taskId);
     if (row.isEmpty) return;
     final segments = widget.schedule.forTask(taskId);
     if (segments.isNotEmpty && _horizontal.hasClients) {
@@ -781,9 +1090,16 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
 
   /// Row height that fits both the lane stack and the two-line label at the current text
   /// scale (Windows text scaling goes up to 1.5x; a fixed height overflowed there).
+  ///
+  /// 组行容纳“组名（最多两行）+ 进度行”，与左侧标签同高；子任务行沿用原高度。
   double _heightFor(_CalendarRow row) {
     if (row.isCaption) return 24;
     final factor = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+    if (row.isGroup) {
+      // 组名最多两行 + 进度行 + 上下内边距：字号放大时一起增高，不裁切。
+      final labelBox = 12 + 38 * factor;
+      return math.max(50, labelBox);
+    }
     final laneBox = row.lanes * (laneHeight + laneGap) + 6;
     final labelBox = 10 + 30 * factor;
     return math.max(laneBox, labelBox);
@@ -797,54 +1113,24 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
 
   // ------------------------------------------------------------------ rows
 
+  /// 唯一可见行顺序：直接来自 [buildGanttRows]（与相对工时视图共用同一规则）。
+  ///
+  /// 业务输入（[_schedulingTasks]/[_conflicts]）不读取本方法的结果，折叠只影响
+  /// 可见行，不影响冲突/排程/工时/任务数。
   List<_CalendarRow> _buildRows() {
-    final snap = widget.snapshot;
-    final order = snap.order;
-    final scheduled = <_CalendarRow>[];
-    final unscheduled = <_CalendarRow>[];
-    final done = <_CalendarRow>[];
-
-    final tasks = <DisplayTask>[...snap.tasks]
-      ..sort((a, b) {
-        final ia = order.indexOf(a.id);
-        final ib = order.indexOf(b.id);
-        if (ia != ib) {
-          if (ia < 0) return 1;
-          if (ib < 0) return -1;
-          return ia.compareTo(ib);
-        }
-        return a.name.compareTo(b.name);
-      });
-
-    for (final task in tasks) {
-      final segments = widget.schedule.forTask(task.id);
-      final estimateMinutes =
-          ((task.estimateHours ?? 0) * 60).round();
-      final row = _CalendarRow(
-        task: task,
-        segments: segments,
-        estimatedMinutes: task.estimateKnown ? estimateMinutes : null,
-        note: widget.actions.taskNotes[task.id],
-        clock: _wall,
-      );
-      if (task.isDone) {
-        done.add(row);
-      } else if (segments.isEmpty) {
-        unscheduled.add(row);
-      } else {
-        scheduled.add(row);
-      }
-    }
+    final specs = buildGanttRows(
+      snapshot: widget.snapshot,
+      groups: ganttGroupsFromVersion(widget.version),
+      isExpanded: _groupExpanded,
+    );
     return <_CalendarRow>[
-      ...scheduled,
-      if (unscheduled.isNotEmpty) ...[
-        _CalendarRow.caption('未排期'),
-        ...unscheduled,
-      ],
-      if (done.isNotEmpty) ...[
-        _CalendarRow.caption('已完成（历史安排只读，不再占用未来时段）'),
-        ...done,
-      ],
+      for (final spec in specs) _CalendarRow.fromGantt(
+        spec,
+        schedule: widget.schedule,
+        notes: widget.actions.taskNotes,
+        clock: _wall,
+        snapshot: widget.snapshot,
+      ),
     ];
   }
 
@@ -860,7 +1146,7 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
     }
     final rows = _buildRows();
     final scheduleBars = _scheduleBars();
-    final conflicts = _conflicts(rows);
+    final conflicts = _conflicts();
     final conflictCount = conflicts.length;
 
     return Focus(
@@ -998,6 +1284,8 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
             label: '今天',
             icon: Icons.today_outlined,
             height: toolbarHeight,
+            secondary: true,
+            tooltip: '把日历滚到今天的焦点日期',
             onTap: () => _scrollToFocus(),
           ),
           if (addSchedule != null)
@@ -1006,24 +1294,30 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
               label: '添加日程',
               icon: Icons.event_available_outlined,
               height: toolbarHeight,
+              tooltip: '在日历上添加一条日程',
               onTap: addSchedule,
             ),
           _ToolButton(
             label: '可用时间',
             icon: Icons.schedule_outlined,
             height: toolbarHeight,
+            secondary: true,
+            tooltip: '编辑每周可用时间、日期例外和占用',
             onTap: canEdit ? _openSettings : null,
           ),
           _ToolButton(
             label: '自动安排',
             icon: Icons.auto_awesome,
             height: toolbarHeight,
+            tooltip: '按可用时间安排；保留手动调整过的片段',
             onTap: canEdit ? () => _autoSchedule(keepManual: true) : null,
           ),
           _ToolButton(
             label: '重排全部',
             icon: Icons.restart_alt,
             height: toolbarHeight,
+            secondary: true,
+            tooltip: '丢弃手动排程后从头安排（会先确认，可撤销）',
             onTap: canEdit ? () => _autoSchedule(keepManual: false) : null,
           ),
           if (!canEdit)
@@ -1246,10 +1540,12 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
       return SizedBox(
         height: 24,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+          padding: EdgeInsets.fromLTRB(4 + row.depth * 16, 6, 4, 0),
           child: Align(
             alignment: Alignment.centerLeft,
             child: Text(row.caption!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -1258,20 +1554,23 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
         ),
       );
     }
+    if (row.isGroup) return _groupLabelCell(row);
     final task = row.task!;
     final palette = StatusPalette.of(task.status);
     final selected = widget.interaction.selectedTaskId == task.id;
     final allocated = row.scheduledMinutes;
     final estimate = row.estimatedMinutes;
     final balance = estimate == null ? null : estimate - allocated;
-    final status = estimate == null
-        ? '工时待确认'
-        : balance! <= 0
-            ? '已安排 ${formatDurationMinutes(allocated)}'
-            : allocated == 0
-                ? '未安排 · 需 ${formatDurationMinutes(estimate)}'
-                : '已安排 ${formatDurationMinutes(allocated)}'
-                    ' / 未安排 ${formatDurationMinutes(balance)}';
+    final status = task.isDone
+        ? '已完成'
+        : estimate == null
+            ? '工时待确认'
+            : balance! <= 0
+                ? '已安排 ${formatDurationMinutes(allocated)}'
+                : allocated == 0
+                    ? '未安排 · 需 ${formatDurationMinutes(estimate)}'
+                    : '已安排 ${formatDurationMinutes(allocated)}'
+                        ' / 未安排 ${formatDurationMinutes(balance)}';
     final hasTentative = row.segments.any((s) => s.tentative);
     return SizedBox(
       key: _labelKey(task.id),
@@ -1291,7 +1590,7 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
           ),
           child: Container(
             color: selected ? TsColors.accentSoft : Colors.transparent,
-            padding: const EdgeInsets.fromLTRB(6, 3, 6, 3),
+            padding: EdgeInsets.fromLTRB(6 + row.depth * 16, 3, 6, 3),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1345,8 +1644,91 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
     );
   }
 
+  /// 组摘要行：可展开/收起；只做汇总与管理入口，不接收叶子的拖动/开始/结束/完成。
+  Widget _groupLabelCell(_CalendarRow row) {
+    final group = row.group!;
+    final expanded = row.isUngrouped
+        ? _ungroupedExpanded
+        : _expandedGroupIds.contains(group.id);
+    final progress = row.groupTotal == 0
+        ? '暂无任务'
+        : '完成 ${row.groupCompleted}/${row.groupTotal}';
+    final range = row.groupRange;
+    final summary = row.groupTotal == 0
+        ? ''
+        : range == null
+            ? '未排期'
+            : '已安排 ${formatDurationMinutes(groupScheduledMinutes(row))}'
+                '${row.groupHasUnknownEstimate ? ' · 工时待确认' : ''}';
+    return SizedBox(
+      key: _labelKey('group:${group.id}'),
+      height: _heightFor(row),
+      child: InkWell(
+        key: Key('calendar-group-toggle-${group.id}'),
+        borderRadius: BorderRadius.circular(6),
+        onTap: () => _toggleGroup(group, isUngrouped: row.isUngrouped),
+        child: Container(
+          color: row.isUngrouped
+              ? Colors.transparent
+              : TsColors.surfaceAlt.withValues(alpha: 0.55),
+          padding: const EdgeInsets.fromLTRB(2, 3, 6, 3),
+          child: Row(
+            children: [
+              Icon(
+                expanded ? Icons.expand_more : Icons.chevron_right,
+                size: 16,
+                color: TsColors.textSecondary,
+              ),
+              const SizedBox(width: 2),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      group.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.2,
+                        fontWeight: FontWeight.w600,
+                        color: TsColors.textPrimary,
+                      ),
+                    ),
+                    if (row.groupTotal > 0) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        summary.isEmpty ? progress : '$progress · $summary',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: TsColors.textFaint,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (row.groupTotal == 0)
+                Text(
+                  '暂无任务',
+                  style: TextStyle(fontSize: 10, color: TsColors.textFaint),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  int groupScheduledMinutes(_CalendarRow row) => row.groupSegments
+      .fold<int>(0, (sum, s) => sum + math.max(0, s.minutes));
+
   Widget _timelineCell(_CalendarRow row, List<CalendarConflict> conflicts) {
     if (row.isCaption) return const SizedBox(height: 24);
+    if (row.isGroup) return _groupTimelineCell(row);
     final task = row.task!;
     final canEdit = widget.actions.canEdit && !task.isDone;
     final dayWidth = 24 * _pxPerHour;
@@ -1360,20 +1742,7 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
         clipBehavior: Clip.none,
         children: [
           // Day / hour grid.
-          Positioned.fill(
-            child: CustomPaint(
-              painter: _GridPainter(
-                days: _settings.planningDays,
-                dayWidth: dayWidth,
-                pxPerHour: _pxPerHour,
-                hourStep: _scale == CalendarScale.day ? 1 : 6,
-                nowOffset: _nowOffsetFor(),
-                border: TsColors.border,
-                faint: TsColors.border.withValues(alpha: 0.45),
-                now: TsColors.blocked,
-              ),
-            ),
-          ),
+          Positioned.fill(child: _gridPaint(dayWidth)),
           for (var lane = 0; lane < row.lanes; lane++)
             if (row.laneLabels[lane] != null)
               Positioned(
@@ -1394,6 +1763,77 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
         ],
       ),
     );
+  }
+
+  /// 组摘要的时间条：覆盖已安排子任务最早至最晚范围。
+  ///
+  /// 组条只读汇总：不接收叶子任务的拖动/开始/结束/完成，点击只展开/收起组。
+  /// 无子任务显示「暂无任务」；有子任务但都没排程显示「未排期」；中间空档不额外占用。
+  Widget _groupTimelineCell(_CalendarRow row) {
+    final group = row.group!;
+    final range = row.groupRange;
+    final height = _heightFor(row);
+    final dayWidth = 24 * _pxPerHour;
+    return SizedBox(
+      key: Key('calendar-group-row-${group.id}'),
+      height: height,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: _gridPaint(dayWidth)),
+          if (range == null)
+            Positioned(
+              left: 10,
+              top: height / 2 - 9,
+              child: Text(
+                row.groupTotal == 0 ? '暂无任务' : '未排期',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: TsColors.textFaint,
+                ),
+              ),
+            )
+          else
+            Positioned(
+              left: _xFor(range.$1),
+              top: 8,
+              height: math.min(30, math.max(20, height - 16)),
+              width: math.max(24, _xFor(range.$2) - _xFor(range.$1)),
+              child: _GroupBar(
+                groupKey: group.id,
+                isUngrouped: row.isUngrouped,
+                completed: row.groupCompleted,
+                total: row.groupTotal,
+                scheduledMinutes: groupScheduledMinutes(row),
+                hasUnknownEstimate: row.groupHasUnknownEstimate,
+                startLabel: _wallLabel(range.$1),
+                endLabel: _wallLabel(range.$2),
+                onTap: () => _toggleGroup(group, isUngrouped: row.isUngrouped),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 任务/组时间格共用的日期-小时网格底图。
+  Widget _gridPaint(double dayWidth) => CustomPaint(
+        painter: _GridPainter(
+          days: _settings.planningDays,
+          dayWidth: dayWidth,
+          pxPerHour: _pxPerHour,
+          hourStep: _scale == CalendarScale.day ? 1 : 6,
+          nowOffset: _nowOffsetFor(),
+          border: TsColors.border,
+          faint: TsColors.border.withValues(alpha: 0.45),
+          now: TsColors.blocked,
+        ),
+      );
+
+  String _wallLabel(DateTime utc) {
+    final wall = _wall.toWall(utc);
+    return '${wall.month}/${wall.day} '
+        '${_two(wall.hour)}:${_two(wall.minute)}';
   }
 
   double? _nowOffsetFor() {
@@ -1663,10 +2103,9 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
     );
   }
 
-  /// 当前 UI 看到的一份快照：排程 + 任务 + 版本戳（提交前会再次读取做版本校验）。
+  /// 当前 UI 看到的一份快照：排程 + 完整叶子任务 + 版本戳（提交前会再次读取做版本校验）。
   ConflictSnapshot _conflictSnapshot() {
-    final rows = _buildRows();
-    final tasks = _schedulingTasks(rows);
+    final tasks = _schedulingTasks();
     return ConflictSnapshot(
       schedule: widget.schedule,
       tasks: tasks,
@@ -1719,29 +2158,33 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
 
   // ------------------------------------------------------------ conflicts
 
-  List<SchedulingTask> _schedulingTasks(List<_CalendarRow> rows) => <SchedulingTask>[
-        for (final row in rows)
-          if (!row.isCaption)
-            SchedulingTask(
-              id: row.task!.id,
-              name: row.task!.name,
-              estimatedHours: row.task!.estimateHours,
-              dependsOn: widget.version?.plan.taskById(row.task!.id)?.dependsOn ??
-                  const <String>[],
-              deadline:
-                  widget.version?.plan.taskById(row.task!.id)?.deadline,
-              isDone: row.task!.isDone,
-              isBlocked: row.task!.isBlocked,
-              isPending: row.task!.isPending,
-            ),
+  /// 业务输入 = 完整叶子任务集合，**不**从可见行转换。
+  ///
+  /// 组折叠、未分组伪组收起、搜索/筛选/隐藏历史都只改变渲染行；这里始终遍历
+  /// `widget.snapshot.tasks`，因此传给排程器/冲突检测的任务 ID 全集、总工时与
+  /// 任务数不会因为折叠而变化。
+  List<SchedulingTask> _schedulingTasks() => <SchedulingTask>[
+        for (final task in widget.snapshot.tasks)
+          SchedulingTask(
+            id: task.id,
+            name: task.name,
+            estimatedHours: task.estimateHours,
+            dependsOn: widget.version?.plan.taskById(task.id)?.dependsOn ??
+                const <String>[],
+            deadline: widget.version?.plan.taskById(task.id)?.deadline,
+            isDone: task.isDone,
+            isBlocked: task.isBlocked,
+            isPending: task.isPending,
+          ),
       ];
 
-  List<CalendarConflict> _conflicts(List<_CalendarRow> rows) {
+  List<CalendarConflict> _conflicts() {
+    final tasks = _schedulingTasks();
     return detectConflicts(
       schedule: widget.schedule,
-      tasks: _schedulingTasks(rows),
+      tasks: tasks,
       now: _now ?? DateTime.now(),
-      taskNames: {for (final r in rows) if (!r.isCaption) r.task!.id: r.task!.name},
+      taskNames: {for (final t in tasks) t.id: t.name},
     );
   }
 
@@ -1752,7 +2195,7 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
     // 绑定面板需要任务预估时长；从甘特图打开的时间表编辑器必须与从输入区打开时
     // 表现一致，否则已知工时会显示成“未知”，超额预留也不会提示。
     final taskEstimatedHours = <String, double?>{
-      for (final task in _schedulingTasks(_buildRows()))
+      for (final task in _schedulingTasks())
         task.id: task.estimatedHours,
     };
     final result = await showCalendarSettingsDialog(
@@ -2156,12 +2599,22 @@ class _CalendarGanttViewState extends State<CalendarGanttView> {
 // ------------------------------------------------------------------ helpers
 
 class _CalendarRow {
+  final GanttRowKind kind;
   final String? caption;
   final DisplayTask? task;
+  final GanttGroupView? group;
+  final int depth;
+  final bool isUngrouped;
   final List<ScheduleSegment> segments;
   final int? estimatedMinutes;
   final String? note;
   final WallClock clock;
+
+  /// 组行汇总用的子任务片段（任务行不使用）。
+  final List<ScheduleSegment> groupSegments;
+  final int groupCompleted;
+  final int groupTotal;
+  final bool groupHasUnknownEstimate;
 
   /// Lane index per segment, so two overlapping segments of the same task are drawn
   /// on separate lines instead of hiding each other.
@@ -2171,29 +2624,100 @@ class _CalendarRow {
   /// task, so the lane needs its own date hint).
   final List<String?> laneLabels;
 
-  _CalendarRow({
-    required this.task,
-    required this.segments,
+  _CalendarRow._({
+    required this.kind,
+    this.caption,
+    this.task,
+    this.group,
+    this.depth = 0,
+    this.isUngrouped = false,
+    this.segments = const <ScheduleSegment>[],
     this.estimatedMinutes,
     this.note,
     this.clock = const WallClock(kDefaultTimezoneOffsetMinutes),
-  })  : caption = null,
-        laneOf = _assignLanes(segments),
-        laneLabels = _laneLabels(segments, _assignLanes(segments), clock);
+    this.groupSegments = const <ScheduleSegment>[],
+    this.groupCompleted = 0,
+    this.groupTotal = 0,
+    this.groupHasUnknownEstimate = false,
+    this.laneOf = const <int>[],
+    this.laneLabels = const <String?>[],
+  });
 
-  _CalendarRow.caption(String this.caption)
-      : task = null,
-        segments = const [],
-        estimatedMinutes = null,
-        note = null,
-        clock = const WallClock(kDefaultTimezoneOffsetMinutes),
-        laneOf = const <int>[],
-        laneLabels = const <String?>[];
+  factory _CalendarRow.fromGantt(
+    GanttRow spec, {
+    required CalendarSchedule schedule,
+    required Map<String, String> notes,
+    required WallClock clock,
+    required DisplaySnapshot snapshot,
+  }) {
+    if (spec.isCaption) {
+      return _CalendarRow._(
+        kind: GanttRowKind.caption,
+        caption: spec.caption,
+        depth: spec.depth,
+        clock: clock,
+      );
+    }
+    if (spec.isGroup) {
+      final group = spec.group!;
+      final memberSegments = <ScheduleSegment>[];
+      var completed = 0;
+      var unknown = false;
+      for (final id in group.taskIds) {
+        final task = snapshot.byId(id);
+        if (task != null) {
+          if (task.isDone) completed++;
+          if (!task.estimateKnown) unknown = true;
+        }
+        memberSegments.addAll(schedule.forTask(id));
+      }
+      return _CalendarRow._(
+        kind: GanttRowKind.group,
+        group: group,
+        isUngrouped: spec.isUngrouped,
+        clock: clock,
+        groupSegments: memberSegments,
+        groupCompleted: completed,
+        groupTotal: group.taskIds.length,
+        groupHasUnknownEstimate: unknown,
+      );
+    }
+    final task = spec.task!;
+    final segments = schedule.forTask(task.id);
+    final estimateMinutes = ((task.estimateHours ?? 0) * 60).round();
+    final lanes = _assignLanes(segments);
+    return _CalendarRow._(
+      kind: GanttRowKind.task,
+      task: task,
+      depth: spec.depth,
+      segments: segments,
+      estimatedMinutes: task.estimateKnown ? estimateMinutes : null,
+      note: notes[task.id],
+      clock: clock,
+      laneOf: lanes,
+      laneLabels: _laneLabels(segments, lanes, clock),
+    );
+  }
 
-  bool get isCaption => caption != null;
+  bool get isCaption => kind == GanttRowKind.caption;
+  bool get isGroup => kind == GanttRowKind.group;
+  bool get isTask => kind == GanttRowKind.task;
 
   int get scheduledMinutes =>
       segments.fold<int>(0, (sum, s) => sum + math.max(0, s.minutes));
+
+  /// 组条覆盖范围（已安排子任务最早开始至最晚结束）；无排程片段时为 null。
+  (DateTime, DateTime)? get groupRange {
+    if (groupSegments.isEmpty) return null;
+    var start = groupSegments.first.start;
+    var end = groupSegments.first.end;
+    for (final segment in groupSegments) {
+      if (segment.start.isBefore(start)) start = segment.start;
+      if (segment.end.isAfter(end)) end = segment.end;
+    }
+    if (!end.isAfter(start)) return null;
+    return (start, end);
+  }
 
   int get lanes {
     if (segments.isEmpty) return 1;
@@ -2297,6 +2821,106 @@ class _GridPainter extends CustomPainter {
       old.hourStep != hourStep ||
       old.nowOffset != nowOffset ||
       old.border != border;
+}
+
+/// 组行的时间条：只读汇总范围 + 进度填充。
+///
+/// 不接收叶子任务的拖动/开始/结束/完成；点击仅展开/收起所属组。
+class _GroupBar extends StatefulWidget {
+  final String groupKey;
+  final bool isUngrouped;
+  final int completed;
+  final int total;
+  final int scheduledMinutes;
+  final bool hasUnknownEstimate;
+  final String startLabel;
+  final String endLabel;
+  final VoidCallback onTap;
+
+  const _GroupBar({
+    required this.groupKey,
+    required this.isUngrouped,
+    required this.completed,
+    required this.total,
+    required this.scheduledMinutes,
+    required this.hasUnknownEstimate,
+    required this.startLabel,
+    required this.endLabel,
+    required this.onTap,
+  });
+
+  @override
+  State<_GroupBar> createState() => _GroupBarState();
+}
+
+class _GroupBarState extends State<_GroupBar> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio =
+        widget.total <= 0 ? 0.0 : (widget.completed / widget.total).clamp(0.0, 1.0);
+    final label = widget.hasUnknownEstimate
+        ? '${widget.completed}/${widget.total} · 已安排 '
+            '${formatDurationMinutes(widget.scheduledMinutes)} · 工时待确认'
+        : '${widget.completed}/${widget.total} · 已安排 '
+            '${formatDurationMinutes(widget.scheduledMinutes)}';
+    return Tooltip(
+      message: '${widget.startLabel} – ${widget.endLabel}'
+          ' · 完成 ${widget.completed}/${widget.total}',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          key: Key('calendar-group-bar-${widget.groupKey}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            decoration: bezierDecoration(
+              color: _hover ? TsColors.surfaceAlt : TsColors.accentSoft,
+              radius: 6,
+              border: Border.all(
+                color: TsColors.accent.withValues(alpha: 0.55),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                // 进度填充：完成数/总数。
+                FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: ratio,
+                  heightFactor: 1,
+                  child: ColoredBox(
+                    color: TsColors.accent.withValues(alpha: 0.22),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: TsColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Banner extends StatelessWidget {
@@ -2440,6 +3064,8 @@ class _ToolButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback? onTap;
   final double height;
+  final bool secondary;
+  final String? tooltip;
 
   const _ToolButton({
     super.key,
@@ -2447,23 +3073,37 @@ class _ToolButton extends StatelessWidget {
     required this.icon,
     this.onTap,
     this.height = 30,
+    this.secondary = false,
+    this.tooltip,
   });
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
+    // 07：主操作（添加日程 / 自动安排）保持实心，次级动作（今天 / 可用时间 /
+    // 重排全部）用描边，避免整条工具带全是同权重蓝块；两者高度一致，窄窗换行时
+    // 仍能对齐（见 calendar_gantt_test 的“同一工具带”断言）。
+    final button = SizedBox(
       height: height,
-      child: FilledButton.icon(
-        onPressed: onTap,
-        style: TsButtons.filled(
-          radius: 8,
-          minimumSize: Size(0, height),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          fontSize: 11.5,
-        ),
-        icon: Icon(icon, size: 13),
-        label: Text(label),
-      ),
+      child: secondary
+          ? OutlinedButton.icon(
+              onPressed: onTap,
+              style: TsButtons.outline(height: height, fontSize: 11.5),
+              icon: Icon(icon, size: 13),
+              label: Text(label),
+            )
+          : FilledButton.icon(
+              onPressed: onTap,
+              style: TsButtons.filled(
+                radius: 8,
+                minimumSize: Size(0, height),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                fontSize: 11.5,
+              ),
+              icon: Icon(icon, size: 13),
+              label: Text(label),
+            ),
     );
+    if (tooltip == null) return button;
+    return Tooltip(message: tooltip!, child: button);
   }
 }

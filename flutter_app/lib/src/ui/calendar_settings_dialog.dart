@@ -19,11 +19,14 @@ import '../model/timetable.dart';
 import '../state/calendar_constraints.dart';
 import '../state/external_calendar_service.dart';
 import '../state/schedule/schedule_expander.dart' show ScheduleOccurrence;
+import '../state/schedule/schedule_timezones.dart';
 import '../state/time_ranges.dart';
 import './calendar_grid.dart';
 import './external_calendar_dialog.dart';
+import './schedule/schedule_timezone_picker.dart';
 import './task_binding_panel.dart';
 import './timetable_copy_dialog.dart';
+import './widgets/bezier_menu.dart';
 import './widgets/bezier_ui.dart';
 import 'theme.dart';
 
@@ -321,6 +324,17 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
   final ScrollController _gridScroll = ScrollController();
   String? _error;
 
+  /// 08：每周每天独立的时时段错误定位（周几 → 具体错误）。错误同时显示在
+  /// 顶部错误条里，并自动滚动到第一个出错的星期输入框；用户改动该天即清除。
+  final Map<int, String> _weeklyErrors = <int, String>{};
+  final Map<int, GlobalKey> _weekdayKeys = <int, GlobalKey>{
+    for (final d in <int>[1, 2, 3, 4, 5, 6, 7]) d: GlobalKey(),
+  };
+
+  /// 08：可读/可选的时区。排程模型仍只使用固定分钟偏移；选择地区时按打开
+  /// 对话框的参考时刻换算一次，之后不会随夏令时自动变化（老数据不静默改写）。
+  String _timezoneId = kDefaultTimezoneId;
+
   /// 0.1.1：模式、周导航与共享时间表草稿。
   late CalendarEditorMode _mode;
   late String _weekStart;
@@ -390,6 +404,7 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
     _planningDays = TextEditingController(text: '${s.planningDays}');
     _snap = TextEditingController(text: '${s.snapMinutes}');
     _offset = TextEditingController(text: '${s.timezoneOffsetMinutes}');
+    _timezoneId = s.timezoneId;
     _weekly = <int, TextEditingController>{
       for (final d in _weekdays)
         d: TextEditingController(text: formatTimeRanges(s.weekly.forWeekday(d))),
@@ -659,14 +674,33 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
     }
 
     final weekly = <int, List<WallClockRange>>{};
+    final weeklyErrors = <int, String>{};
     for (final d in _weekdays) {
-      final ranges = _parse(_weekly[d]!.text, fail);
-      if (ranges == null) break;
+      String? dayError;
+      final ranges =
+          _parse(_weekly[d]!.text, (message) => dayError ??= message);
+      if (ranges == null) {
+        weeklyErrors[d] = dayError ?? '时段格式不正确';
+        continue;
+      }
       if (ranges.isNotEmpty) weekly[d] = ranges;
     }
-    if (error != null) {
-      setState(() => _error = error);
+    if (weeklyErrors.isNotEmpty) {
+      // 每天独立定位：错误条列出周几与原因，并滚动到第一个出错的输入框，
+      // 而不是只给一条与具体某天无关的提示。
+      setState(() {
+        _weeklyErrors
+          ..clear()
+          ..addAll(weeklyErrors);
+        _error = '每周可用时间有误：${weeklyErrors.entries.map(
+              (entry) => '${_weekdayLabel(entry.key)}：${entry.value}',
+            ).join('；')}';
+      });
+      _scrollToFirstWeeklyError();
       return null;
+    }
+    if (_weeklyErrors.isNotEmpty) {
+      setState(_weeklyErrors.clear);
     }
 
     final exceptions = <CalendarDateException>[];
@@ -730,7 +764,7 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
     }
 
     return CalendarSettings(
-      timezoneId: widget.settings.timezoneId,
+      timezoneId: _timezoneId,
       timezoneOffsetMinutes: offset,
       planningStartDate: dateKey,
       planningDays: days,
@@ -973,6 +1007,8 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
       if (!mounted) return;
       setState(() {
         _error = null;
+        // 保留旧版“已应用”状态文案（既有回归测试/肌肉记忆），后果另用后缀说明：
+        // 应用同时触发重新安排，但窗口保持打开，可继续微调。
         _applyStatus = '已应用';
         _applied = result.settings;
         _draft.markApplied();
@@ -1909,66 +1945,68 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
   }
 
   /// 窄窗收纳后的“更多操作”菜单：与工具按钮同高的触发按钮 + 保留原 key 的菜单项。
+  /// 0.5.2 任务 02：改用共享菜单（灰底活动行、选中对勾、禁用态一致）。
   Widget _moreActionsButton({required bool includeHistory}) {
-    return PopupMenuButton<String>(
+    return BezierMenuTrigger<String>(
       key: const Key('timetable-more-actions'),
       tooltip: '更多绘制操作',
-      offset: const Offset(0, 34),
-      onSelected: _runMoreAction,
-      itemBuilder: (context) => <PopupMenuEntry<String>>[
+      menuWidth: 200,
+      items: <BezierMenuItem<String>>[
         if (includeHistory) ...[
-          PopupMenuItem<String>(
+          BezierMenuItem(
             key: const Key('timetable-more-undo'),
             value: 'undo',
+            label: '撤销',
+            icon: Icons.undo,
             enabled: _grid.canUndo,
-            child: _moreMenuRow(Icons.undo, '撤销'),
           ),
-          PopupMenuItem<String>(
+          BezierMenuItem(
             key: const Key('timetable-more-redo'),
             value: 'redo',
+            label: '重做',
+            icon: Icons.redo,
             enabled: _grid.canRedo,
-            child: _moreMenuRow(Icons.redo, '重做'),
           ),
-          const PopupMenuDivider(),
         ],
-        PopupMenuItem<String>(
-          key: const Key('timetable-clear-week'),
+        const BezierMenuItem(
+          key: Key('timetable-clear-week'),
           value: 'clear',
-          child: _moreMenuRow(Icons.layers_clear, '清空本周'),
+          label: '清空本周',
+          icon: Icons.layers_clear,
+          dividerBefore: true,
         ),
         if (!_weeklyMode)
-          PopupMenuItem<String>(
+          BezierMenuItem(
             key: const Key('timetable-select-blocks'),
             value: 'select',
-            child: _moreMenuRow(
-              Icons.check_box_outlined,
-              _grid.selectionMode ? '退出选择' : '选择蓝块',
-              checked: _grid.selectionMode,
-            ),
+            label: _grid.selectionMode ? '退出选择' : '选择蓝块',
+            icon: Icons.check_box_outlined,
+            selected: _grid.selectionMode,
           ),
-        PopupMenuItem<String>(
+        BezierMenuItem(
           key: const Key('timetable-copy-to'),
           value: 'copy',
+          label: '复制到…',
+          icon: Icons.copy_all_outlined,
           enabled: !_busy,
-          child: _moreMenuRow(Icons.copy_all_outlined, '复制到…'),
         ),
         if (widget.externalCalendar != null)
-          PopupMenuItem<String>(
+          BezierMenuItem(
             key: const Key('external-calendar-open-import'),
             value: 'external',
+            label: '外部日历',
+            icon: Icons.event_available_outlined,
             enabled: !_busy,
-            child: _moreMenuRow(Icons.event_available_outlined, '外部日历'),
           ),
-        PopupMenuItem<String>(
+        BezierMenuItem(
           key: const Key('timetable-range-toggle'),
           value: 'range',
-          child: _moreMenuRow(
-            _rangeMode ? Icons.check_box_outlined : Icons.check_box_outline_blank,
-            '跨日时段',
-            checked: _rangeMode,
-          ),
+          label: '跨日时段',
+          icon: Icons.check_box_outlined,
+          selected: _rangeMode,
         ),
       ],
+      onSelected: _runMoreAction,
       child: Container(
         height: 30,
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1985,24 +2023,6 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _moreMenuRow(IconData icon, String label, {bool checked = false}) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 15, color: TsColors.textSecondary),
-        const SizedBox(width: 8),
-        Text(
-          label,
-          style: TextStyle(fontSize: 11.5, color: TsColors.textPrimary),
-        ),
-        if (checked) ...[
-          const SizedBox(width: 8),
-          Icon(Icons.check, size: 14, color: TsColors.accent),
-        ],
-      ],
     );
   }
 
@@ -2075,7 +2095,10 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
         thumbVisibility: true,
         child: SingleChildScrollView(
           controller: _scroll,
-          padding: const EdgeInsets.only(right: _scrollbarGutter, bottom: 8),
+          // 顶部留 8px：浮动 label 在滚动视口第一行时不会被头部裁掉
+          // （对照图3“上方字段标签被截断”）。
+          padding: const EdgeInsets.only(
+              top: 8, right: _scrollbarGutter, bottom: 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2097,22 +2120,64 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
                         child: Text(_weekdayLabel(d),
                             style: TextStyle(
                                 fontSize: 11.5,
-                                color: TsColors.textSecondary)),
+                                color: _weeklyErrors.containsKey(d)
+                                    ? TsColors.blocked
+                                    : TsColors.textSecondary)),
                       ),
                       Expanded(
-                        child: TextField(
-                          key: Key('calendar-weekday-$d'),
-                          controller: _weekly[d],
-                          style: const TextStyle(fontSize: 12),
-                          decoration: const InputDecoration(
-                            hintText: '例如 08:00-12:00, 14:00-18:00',
-                            isDense: true,
+                        child: KeyedSubtree(
+                          key: _weekdayKeys[d],
+                          child: TextField(
+                            key: Key('calendar-weekday-$d'),
+                            controller: _weekly[d],
+                            style: const TextStyle(fontSize: 12),
+                            decoration: InputDecoration(
+                              hintText: '例如 08:00-12:00, 14:00-18:00',
+                              isDense: true,
+                              // 08：出错的那一天用红色下边框定位；错误原因集中
+                              // 显示在错误条（避免同一文案出现两次）。
+                              enabledBorder: _weeklyErrors.containsKey(d)
+                                  ? OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(4),
+                                      borderSide: BorderSide(
+                                          color: TsColors.blocked, width: 1.2),
+                                    )
+                                  : null,
+                              focusedBorder: _weeklyErrors.containsKey(d)
+                                  ? OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(4),
+                                      borderSide: BorderSide(
+                                          color: TsColors.blocked, width: 1.4),
+                                    )
+                                  : null,
+                            ),
+                            // Live total: the visible sum must follow typing, not the
+                            // next unrelated rebuild.
+                            onChanged: (_) => setState(() {
+                              _weeklyErrors.remove(d);
+                            }),
                           ),
-                          // Live total: the visible sum must follow typing, not the
-                          // next unrelated rebuild.
-                          onChanged: (_) => setState(() {}),
                         ),
                       ),
+                      if (_weekly[d]!.text.trim().isNotEmpty)
+                        IconButton(
+                          key: Key('calendar-weekday-clear-$d'),
+                          tooltip: '清空${_weekdayLabel(d)}（留空 = 不可用）',
+                          style: TsButtons.icon(size: 26),
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() {
+                                    _weekly[d]!.clear();
+                                    _weeklyErrors.remove(d);
+                                  }),
+                          icon: const Icon(Icons.close, size: 14),
+                        ),
+                      if (_weeklyErrors.containsKey(d))
+                        Tooltip(
+                          message: _weeklyErrors[d]!,
+                          child: Icon(Icons.error_outline,
+                              size: 15, color: TsColors.blocked),
+                        ),
                     ],
                   ),
                 ),
@@ -2202,32 +2267,59 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
         children: [
           if (_applyStatus != null)
             Expanded(
-              child: Text(_applyStatus!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: TsColors.ready)),
+              child: Row(
+                children: [
+                  Text(_applyStatus!,
+                      key: const Key('calendar-apply-status'),
+                      style: TextStyle(fontSize: 11, color: TsColors.ready)),
+                  if (_applyStatus == '已应用') ...[
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        '（已重新安排，窗口保持打开）',
+                        key: const Key('calendar-apply-consequence'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 10.5, color: TsColors.textSecondary),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             )
           else
             const Spacer(),
-          _action(
-            key: const Key('calendar-settings-cancel'),
-            label: '取消',
-            filled: false,
-            onPressed: _busy ? null : _handlePopRequest,
+          Tooltip(
+            message: '关闭并放弃本次未保存的修改',
+            child: _action(
+              key: const Key('calendar-settings-cancel'),
+              label: '取消',
+              filled: false,
+              onPressed: _busy ? null : _handlePopRequest,
+            ),
           ),
           const SizedBox(width: 10),
-          _action(
-            key: const Key('calendar-settings-apply'),
-            label: '应用',
-            filled: false,
-            onPressed: _busy ? null : _apply,
+          // 08：应用与保存的后果不同——应用提交并重新安排后**留在窗口**，
+          // 保存并重新安排提交后**关闭窗口**；名称/提示/状态文字都如实表达。
+          Tooltip(
+            message: '保存并重新安排，窗口保持打开（可继续微调）',
+            child: _action(
+              key: const Key('calendar-settings-apply'),
+              label: '应用',
+              filled: false,
+              onPressed: _busy ? null : _apply,
+            ),
           ),
           const SizedBox(width: 10),
-          _action(
-            key: const Key('calendar-settings-save'),
-            label: '保存并重新安排',
-            filled: true,
-            onPressed: _busy ? null : _save,
+          Tooltip(
+            message: '保存并重新安排，提交后关闭窗口',
+            child: _action(
+              key: const Key('calendar-settings-save'),
+              label: '保存并重新安排',
+              filled: true,
+              onPressed: _busy ? null : _save,
+            ),
           ),
         ],
       ),
@@ -2588,24 +2680,29 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
             key: const Key('timetable-selection-summary'),
             style: TextStyle(fontSize: 11.5, color: TsColors.textPrimary),
           ),
-          DropdownButton<String>(
+          // 0.5.2 任务 02：蓝块筛选改用共享菜单选择框，保留 key/值/回调。
+          BezierMenuSelect<String>(
             key: const Key('timetable-selection-filter'),
-            value: filter,
-            isDense: true,
-            underline: const SizedBox.shrink(),
-            style: TextStyle(fontSize: 11.5, color: TsColors.textPrimary),
-            items: <DropdownMenuItem<String>>[
+            label: options
+                .firstWhere((option) => option.value == filter,
+                    orElse: () => options.first)
+                .label,
+            width: 120,
+            height: 28,
+            radius: 7,
+            fontSize: 11.5,
+            paddingH: 8,
+            menuWidth: 180,
+            items: <BezierMenuItem<String>>[
               for (final option in options)
-                DropdownMenuItem<String>(
+                BezierMenuItem(
                   value: option.value,
-                  child: Text(option.label,
-                      style: const TextStyle(fontSize: 11.5)),
+                  label: option.label,
+                  selected: option.value == filter,
                 ),
             ],
-            onChanged: (value) {
-              if (value == null) return;
-              setState(() => _selectionFilter = value);
-            },
+            onSelected: (value) =>
+                setState(() => _selectionFilter = value),
           ),
           SizedBox(
             height: 28,
@@ -2780,28 +2877,65 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
 
   Widget _offsetRow() {
     return LayoutBuilder(builder: (context, constraints) {
+      // 08：主展示是可读、可选择的时区；分钟偏移保留为“固定偏移”字段，既保证
+      // 老数据的精确值可见可改，也明确排程模型只接受固定分钟偏移。
+      final readable = InkWell(
+        key: const Key('calendar-timezone-pick'),
+        onTap: _busy ? null : _pickTimezone,
+        borderRadius: BorderRadius.circular(7),
+        child: Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: bezierDecoration(
+            color: TsColors.surfaceAlt,
+            radius: 7,
+            border: Border.all(color: TsColors.border),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.public_outlined,
+                  size: 15, color: TsColors.textSecondary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _readableTimezoneLabel(),
+                  key: const Key('calendar-timezone-readable'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: TsColors.textPrimary),
+                ),
+              ),
+              Text('选择…',
+                  style: TextStyle(fontSize: 11, color: TsColors.accent)),
+            ],
+          ),
+        ),
+      );
       final offsetField = TextField(
         key: const Key('calendar-offset'),
         controller: _offset,
+        keyboardType: TextInputType.number,
+        style: const TextStyle(fontSize: 12),
         decoration: const InputDecoration(
-          labelText: '时区偏移（分钟，+480 = 东八区）',
+          // 0.5.2 任务 05：删除固定偏移下方“地区换算/夏令时”的说明（图 5 红框），
+          // 收回该说明占用的空白；地区选择器与固定偏移数值仍然可编辑。
+          labelText: '固定偏移（分钟）',
+          isDense: true,
         ),
-      );
-      final tz = Text(
-        '时区：${widget.settings.timezoneId}',
-        style: TextStyle(fontSize: 10.5, color: TsColors.textFaint),
+        onChanged: (_) => setState(() {}),
       );
       if (constraints.maxWidth < 520) {
         return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [offsetField, const SizedBox(height: 6), tz],
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [readable, const SizedBox(height: 8), offsetField],
         );
       }
       return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(flex: 2, child: offsetField),
+          Expanded(flex: 3, child: readable),
           const SizedBox(width: 10),
-          Expanded(flex: 3, child: tz),
+          Expanded(flex: 3, child: offsetField),
         ],
       );
     });
@@ -2905,58 +3039,107 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
     });
   }
 
+  /// 0.5.2 任务 05：占用行四个字段共用的可见外框。
+  ///
+  /// 统一 38px 外框高度、水平/垂直内边距与圆角，输入文字与下拉选中文字都垂直
+  /// 居中；沿用表单现有字号（12/11.5）与既有宽度分配，不改变各字段宽度语义。
+  InputDecoration _occupancyFieldDecoration({String? hint}) {
+    OutlineInputBorder border(Color color, {double width = 1}) =>
+        OutlineInputBorder(
+          borderRadius: BorderRadius.circular(7),
+          borderSide: BorderSide(color: color, width: width),
+        );
+    return InputDecoration(
+      hintText: hint,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+      border: border(TsColors.border),
+      enabledBorder: border(TsColors.border),
+      focusedBorder: border(TsColors.accent, width: 1.4),
+    );
+  }
+
   Widget _occupancyRow(int i) {
     final row = _occupancies[i];
+    // 四个控件统一外框高度；下拉与输入框用同一 decoration，文字垂直居中。
+    const fieldHeight = 38.0;
     return LayoutBuilder(builder: (context, constraints) {
-      final titleField = TextField(
-        controller: row.title,
-        style: const TextStyle(fontSize: 12),
-        decoration: const InputDecoration(
-            hintText: '名称（课程/活动）', isDense: true),
+      final titleField = SizedBox(
+        height: fieldHeight,
+        child: TextField(
+          key: Key('calendar-occupancy-title-$i'),
+          controller: row.title,
+          textAlignVertical: TextAlignVertical.center,
+          style: const TextStyle(fontSize: 12),
+          decoration: _occupancyFieldDecoration(hint: '名称（课程/活动）'),
+        ),
       );
+      // 0.5.2 任务 02：占用行的课程类型/星期改用共享菜单（灰底活动行、选中对勾），
+      // 外框宽度 84、高度 38 与其它字段等高；保留原 key、选择值与回调语义。
       final kindField = SizedBox(
         width: 84,
-        child: DropdownButtonFormField<String>(
-          initialValue: row.kind,
-          isDense: true,
-          style: TextStyle(fontSize: 11.5, color: TsColors.textPrimary),
-          decoration: const InputDecoration(isDense: true),
-          items: const [
-            DropdownMenuItem(value: 'course', child: Text('课程')),
-            DropdownMenuItem(value: 'activity', child: Text('活动')),
-            DropdownMenuItem(value: 'rest', child: Text('休息')),
+        height: fieldHeight,
+        child: BezierMenuSelect<String>(
+          key: Key('calendar-occupancy-kind-$i'),
+          label: _kindLabel(row.kind),
+          width: 84,
+          height: fieldHeight,
+          radius: 7,
+          fontSize: 11.5,
+          paddingH: 10,
+          menuWidth: 140,
+          items: <BezierMenuItem<String>>[
+            BezierMenuItem(
+              value: 'course',
+              label: '课程',
+              selected: row.kind == 'course',
+            ),
+            BezierMenuItem(
+              value: 'activity',
+              label: '活动',
+              selected: row.kind == 'activity',
+            ),
+            BezierMenuItem(
+              value: 'rest',
+              label: '休息',
+              selected: row.kind == 'rest',
+            ),
           ],
-          onChanged: (value) {
-            if (value == null) return;
-            setState(() => row.kind = value);
-          },
+          onSelected: (value) => setState(() => row.kind = value),
         ),
       );
       final weekdayField = SizedBox(
         width: 84,
-        child: DropdownButtonFormField<int>(
-          initialValue: row.weekday,
-          isDense: true,
-          style: TextStyle(fontSize: 11.5, color: TsColors.textPrimary),
-          decoration: const InputDecoration(isDense: true),
-          items: [
+        height: fieldHeight,
+        child: BezierMenuSelect<int>(
+          key: Key('calendar-occupancy-weekday-$i'),
+          label: _weekdayLabel(row.weekday),
+          width: 84,
+          height: fieldHeight,
+          radius: 7,
+          fontSize: 11.5,
+          paddingH: 10,
+          menuWidth: 140,
+          items: <BezierMenuItem<int>>[
             for (final d in _weekdays)
-              DropdownMenuItem(value: d, child: Text(_weekdayLabel(d))),
+              BezierMenuItem(
+                value: d,
+                label: _weekdayLabel(d),
+                selected: d == row.weekday,
+              ),
           ],
-          onChanged: (value) {
-            if (value == null) return;
-            setState(() => row.weekday = value);
-          },
+          onSelected: (value) => setState(() => row.weekday = value),
         ),
       );
       final dateField = SizedBox(
         width: 132,
+        height: fieldHeight,
         child: TextField(
           key: Key('calendar-occupancy-date-$i'),
           controller: row.date,
+          textAlignVertical: TextAlignVertical.center,
           style: const TextStyle(fontSize: 12),
-          decoration:
-              const InputDecoration(hintText: '一次性日期', isDense: true),
+          decoration: _occupancyFieldDecoration(hint: '一次性日期'),
         ),
       );
       final delete = _deleteIcon(
@@ -3024,12 +3207,9 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _sectionTitle('从材料识别（待确认，勾选后才应用）'),
-        if (blocked != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(blocked,
-                style: TextStyle(fontSize: 10.5, color: TsColors.textFaint)),
-          ),
+        // 0.5.2 任务 05：图 6 红框的“还没有可识别的材料：…”整行已删除（连同它
+        // 单独的底部间距）；blockedReason 仍用于控制“识别”按钮是否可点，
+        // 识别结果、校验提示（未通过候选/错误）与重试流程保持不变。
         Row(
           children: [
             if (_proposalLoading) ...[
@@ -3366,6 +3546,58 @@ class _CalendarSettingsDialogState extends State<_CalendarSettingsDialog> {
     }
     return total;
   }
+
+  /// 08：把滚动区带到第一个出错的星期输入框，让错误可定位而不是只有一条文案。
+  void _scrollToFirstWeeklyError() {
+    if (_weeklyErrors.isEmpty) return;
+    final first = _weeklyErrors.keys.reduce(math.min);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _weekdayKeys[first]?.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(
+        context,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        alignment: 0.35,
+      );
+    });
+  }
+
+  /// 08：可读的时区展示（地区名 + 当前固定偏移）。排程只保存固定偏移，
+  /// 选择地区只按打开对话框的时刻换算一次，不静默改变旧数据/夏令时语义。
+  String _readableTimezoneLabel() {
+    final minutes = int.tryParse(_offset.text.trim()) ??
+        widget.settings.timezoneOffsetMinutes;
+    final option = ScheduleTimeZoneCatalog.find(_timezoneId, widget.now);
+    if (option != null) {
+      return '${option.cityLabel} · ${formatUtcOffset(minutes)}';
+    }
+    return '固定偏移 ${formatUtcOffset(minutes)}';
+  }
+
+  /// 08：选择可读时区；返回的 IANA ID 仅作展示/记录，提交给排程的是换算后的
+  /// 固定分钟偏移（Timetable/CalendarSettings 的既有模型）。
+  Future<void> _pickTimezone() async {
+    final picked = await showScheduleTimeZonePicker(
+      context,
+      currentId: _timezoneId,
+      clock: () => widget.now,
+    );
+    if (picked == null || !mounted) return;
+    final option = ScheduleTimeZoneCatalog.find(picked, widget.now);
+    if (option == null) return;
+    setState(() {
+      _timezoneId = picked;
+      _offset.text = '${option.offsetMinutes}';
+      _error = null;
+    });
+  }
+
+  static String _kindLabel(String kind) => switch (kind) {
+        'activity' => '活动',
+        'rest' => '休息',
+        _ => '课程',
+      };
 
   static String _weekdayLabel(int weekday) => switch (weekday) {
         1 => '周一',

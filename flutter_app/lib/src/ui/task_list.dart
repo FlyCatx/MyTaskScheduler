@@ -10,13 +10,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../model/display.dart';
+import '../model/task_group.dart';
 import '../state/task_interaction.dart';
+import './widgets/bezier_menu.dart';
 import './widgets/bezier_ui.dart';
+import 'task_group_dialog.dart';
 import 'theme.dart';
 
 enum TaskFilter { all, ready, blocked, done }
 
-class TaskListView extends StatelessWidget {
+/// 任务清单顶部“新建”菜单的动作（0.5.1 任务 03）。
+enum TaskListCreateAction { group, task }
+
+class TaskListView extends StatefulWidget {
   final DisplaySnapshot snapshot;
   final TaskInteraction interaction;
   final bool canEdit;
@@ -24,6 +30,18 @@ class TaskListView extends StatelessWidget {
   final void Function(String taskId) onToggle;
   final void Function(String taskId) onConfirmReview;
   final void Function(String taskId) onSelect;
+
+  /// 当前计划版本的分组表（0.5.1）：组行 + 未分组区；空表保持原平铺列表。
+  final List<TaskGroup> groups;
+
+  /// 组行动作（新建子任务 / 重命名 / 删除）；null = 本构建未接线，菜单隐藏。
+  final void Function(TaskGroup group, TaskGroupAction action)? onGroupAction;
+
+  /// 空计划/顶部“新建”入口：新建大任务（组）。
+  final VoidCallback? onCreateGroup;
+
+  /// 空计划/顶部“新建”入口：新建小任务（未分组）。
+  final VoidCallback? onCreateTask;
 
   /// When false, completed tasks are hidden from the list. The chart, detail card and
   /// counts still see every task — hiding a row must not change the plan itself.
@@ -47,6 +65,10 @@ class TaskListView extends StatelessWidget {
     required this.onToggle,
     required this.onConfirmReview,
     required this.onSelect,
+    this.groups = const <TaskGroup>[],
+    this.onGroupAction,
+    this.onCreateGroup,
+    this.onCreateTask,
     this.showCompleted = true,
     this.executionPendingTaskIds = const <String>{},
     this.filter = TaskFilter.all,
@@ -58,117 +80,293 @@ class TaskListView extends StatelessWidget {
   static void _noopFilter(TaskFilter _) {}
   static void _noopQuery(String _) {}
 
-  List<DisplayTask> get _items {
+  @override
+  State<TaskListView> createState() => _TaskListViewState();
+}
+
+/// 展开状态在本视图内保存：滚动/筛选重建不丢；组被删除后自动清理。
+class _TaskListViewState extends State<TaskListView> {
+  final Set<String> _collapsedGroups = <String>{};
+
+  DisplaySnapshot get snapshot => widget.snapshot;
+  TaskInteraction get interaction => widget.interaction;
+
+  bool get _hasFilter => widget.filter != TaskFilter.all || widget.query.trim().isNotEmpty;
+
+  bool _matches(DisplayTask t) {
+    final q = widget.query.trim().toLowerCase();
+    if (q.isNotEmpty && !t.name.toLowerCase().contains(q)) return false;
+    switch (widget.filter) {
+      case TaskFilter.all:
+        break;
+      case TaskFilter.ready:
+        if (!t.isReady) return false;
+      case TaskFilter.blocked:
+        if (!t.isBlocked) return false;
+      case TaskFilter.done:
+        if (!t.isDone) return false;
+    }
+    return widget.showCompleted || !t.isDone;
+  }
+
+  /// 通过筛选的任务；被筛选隐藏但已选中的任务仍保留（定位不能静默失败）。
+  bool _visible(DisplayTask t) =>
+      _matches(t) || interaction.selectedTaskId == t.id;
+
+  List<DisplayTask> get _orderedTasks {
     final ordered = snapshot.orderedTasks;
     final rest = snapshot.tasks
         .where((t) => !snapshot.order.contains(t.id))
         .toList(growable: false);
-    final all = [...ordered, ...rest];
-    final q = query.trim().toLowerCase();
-    bool matches(DisplayTask t) {
-      if (q.isNotEmpty && !t.name.toLowerCase().contains(q)) return false;
-      switch (filter) {
-        case TaskFilter.all:
-          break;
-        case TaskFilter.ready:
-          if (!t.isReady) return false;
-        case TaskFilter.blocked:
-          if (!t.isBlocked) return false;
-        case TaskFilter.done:
-          if (!t.isDone) return false;
-      }
-      return showCompleted || !t.isDone;
-    }
-
-    // 必须是可增长列表：下面可能把“被筛选隐藏但已选中”的任务补回来。
-    final visible = all.where(matches).toList();
-    // A related-task jump must not silently fail when the target is filtered out:
-    // keep the selected task visible and mark it as a temporary reveal.
-    final selected = interaction.selectedTaskId;
-    if (selected != null &&
-        !visible.any((t) => t.id == selected) &&
-        all.any((t) => t.id == selected)) {
-      visible.add(all.firstWhere((t) => t.id == selected));
-    }
-    return visible;
+    return <DisplayTask>[...ordered, ...rest];
   }
 
-  int get _hiddenCount => snapshot.tasks.length - _items.length;
+  /// taskId → 所属组（组表里第一个引用为准；悬空引用/重复归组由契约层清理）。
+  Map<String, TaskGroup> get _groupByTask {
+    final map = <String, TaskGroup>{};
+    for (final group in widget.groups) {
+      for (final id in group.taskIds) {
+        map.putIfAbsent(id, () => group);
+      }
+    }
+    return map;
+  }
+
+  bool _temporaryReveal(DisplayTask task) =>
+      interaction.selectedTaskId == task.id && !_matches(task);
+
+  Widget _taskRow(DisplayTask task, {bool indented = false}) {
+    final row = TaskRow(
+      key: ValueKey('task-row-${task.id}'),
+      task: task,
+      orderIndex: snapshot.orderIndex(task.id),
+      selected: interaction.selectedTaskId == task.id,
+      canEdit: widget.canEdit,
+      reviewNote: widget.reviewNotes[task.id],
+      temporaryReveal: _temporaryReveal(task),
+      executionPending: widget.executionPendingTaskIds.contains(task.id),
+      onTap: () {
+        interaction.selectAndReveal(task.id, view: 'list');
+        widget.onSelect(task.id);
+      },
+      onToggle: () => widget.onToggle(task.id),
+      onConfirmReview: () => widget.onConfirmReview(task.id),
+      interaction: interaction,
+    );
+    if (!indented) return row;
+    // 组内小任务缩进：与组名对齐，层级一眼可辨；长名称仍在 Expanded 内省略。
+    return Padding(
+      key: ValueKey('grouped-task-wrapper-${task.id}'),
+      padding: const EdgeInsets.only(left: 14),
+      child: row,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final items = _items;
+    final ordered = _orderedTasks;
+    final visibleCount = ordered.where(_visible).length;
+    final hiddenCount = snapshot.tasks.length - visibleCount;
+    final groupByTask = _groupByTask;
+    final q = widget.query.trim().toLowerCase();
+
+    final rows = <Widget>[];
+    for (final group in widget.groups) {
+      final members = ordered
+          .where((t) => group.taskIds.contains(t.id))
+          .where(_visible)
+          .toList(growable: false);
+      final hasAnyMember = snapshot.tasks.any((t) => group.taskIds.contains(t.id));
+      final groupNameMatches = q.isNotEmpty && group.name.toLowerCase().contains(q);
+      final shouldShow = members.isNotEmpty ||
+          // 真正空组（组表里没有成员）在常态下显示「暂无任务」；有筛选/搜索时隐藏。
+          (!hasAnyMember && !_hasFilter) ||
+          (groupNameMatches && _hasFilter);
+      if (!shouldShow) continue;
+      final allMembers = ordered.where((t) => group.taskIds.contains(t.id));
+      final doneCount = allMembers.where((t) => t.isDone).length;
+      final totalCount = allMembers.length;
+      final expanded = !_collapsedGroups.contains(group.id);
+      rows.add(_TaskGroupRow(
+        group: group,
+        expanded: expanded,
+        doneCount: doneCount,
+        totalCount: totalCount,
+        canEdit: widget.canEdit,
+        onToggle: () => setState(() {
+          if (!_collapsedGroups.remove(group.id)) {
+            _collapsedGroups.add(group.id);
+          }
+        }),
+        onAction: widget.onGroupAction == null
+            ? null
+            : (action) => widget.onGroupAction!(group, action),
+      ));
+      if (expanded) {
+        for (final task in members) {
+          rows.add(_taskRow(task, indented: true));
+        }
+        if (members.isEmpty) {
+          rows.add(Padding(
+            key: Key('task-group-empty-${group.id}'),
+            padding: const EdgeInsets.fromLTRB(30, 2, 12, 8),
+            child: Text(
+              '暂无任务',
+              style: TextStyle(fontSize: 11, color: TsColors.textFaint),
+            ),
+          ));
+        }
+      }
+    }
+
+    final ungrouped = ordered
+        .where((t) => !groupByTask.containsKey(t.id))
+        .where(_visible)
+        .toList(growable: false);
+    if (widget.groups.isNotEmpty && ungrouped.isNotEmpty) {
+      rows.add(_ungroupedHeader(ungrouped.length));
+      for (final task in ungrouped) {
+        rows.add(_taskRow(task));
+      }
+    } else {
+      for (final task in ungrouped) {
+        rows.add(_taskRow(task));
+      }
+    }
+    // 有组但还没有未分组任务时，仍给一个“新建小任务”入口（空计划常用）。
+    if (widget.canEdit &&
+        widget.onCreateTask != null &&
+        ungrouped.isEmpty &&
+        widget.groups.isNotEmpty) {
+      rows.add(Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const Key('task-group-ungrouped-create'),
+            style: TsButtons.inline(fontSize: 11.5),
+            onPressed: widget.onCreateTask,
+            icon: const Icon(Icons.add, size: 14),
+            label: const Text('新建小任务（未分组）'),
+          ),
+        ),
+      ));
+    }
+
+    final emptyPlan = snapshot.tasks.isEmpty && widget.groups.isEmpty;
+    final noRows = rows.isEmpty;
     return Column(
       children: [
         _TaskFilterBar(
           snapshot: snapshot,
-          filter: filter,
-          query: query,
-          onFilter: onFilter,
-          onQuery: onQuery,
+          filter: widget.filter,
+          query: widget.query,
+          onFilter: widget.onFilter,
+          onQuery: widget.onQuery,
         ),
-        if (_hiddenCount > 0)
+        if (hiddenCount > 0)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: Text('已按筛选隐藏 $_hiddenCount 项',
+              child: Text('已按筛选隐藏 $hiddenCount 项',
                   key: const Key('task-hidden-count'),
                   style:
                       TextStyle(fontSize: 10.5, color: TsColors.textFaint)),
             ),
           ),
         Expanded(
-          child: items.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      snapshot.tasks.isEmpty ? '还没有任务' : '没有匹配的任务',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: TsColors.textFaint),
-                    ),
-                  ),
-                )
+          child: noRows
+              ? _emptyState(emptyPlan)
               : ListView.builder(
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    final task = items[index];
-                    final temporary = interaction.selectedTaskId == task.id &&
-                        !snapshot
-                            .orderedTasks
-                            .where((t) =>
-                                (query.trim().isEmpty ||
-                                    t.name
-                                        .toLowerCase()
-                                        .contains(query.trim().toLowerCase())) &&
-                                (filter == TaskFilter.all ||
-                                    (filter == TaskFilter.ready && t.isReady) ||
-                                    (filter == TaskFilter.blocked && t.isBlocked) ||
-                                    (filter == TaskFilter.done && t.isDone)))
-                            .any((t) => t.id == task.id);
-                    return TaskRow(
-                      key: ValueKey('task-row-${task.id}'),
-                      task: task,
-                      orderIndex: snapshot.orderIndex(task.id),
-                      selected: interaction.selectedTaskId == task.id,
-                      canEdit: canEdit,
-                      reviewNote: reviewNotes[task.id],
-                      temporaryReveal: temporary,
-                      executionPending:
-                          executionPendingTaskIds.contains(task.id),
-                      onTap: () {
-                        interaction.selectAndReveal(task.id, view: 'list');
-                        onSelect(task.id);
-                      },
-                      onToggle: () => onToggle(task.id),
-                      onConfirmReview: () => onConfirmReview(task.id),
-                      interaction: interaction,
-                    );
-                  },
+                  itemCount: rows.length,
+                  itemBuilder: (context, index) => rows[index],
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _emptyState(bool emptyPlan) {
+    final message = emptyPlan ? '还没有任务' : '没有匹配的任务';
+    final canCreate = widget.canEdit &&
+        (widget.onCreateGroup != null || widget.onCreateTask != null);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: TsColors.textFaint)),
+            if (emptyPlan && canCreate) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  if (widget.onCreateGroup != null)
+                    FilledButton(
+                      key: const Key('task-list-empty-create-group'),
+                      style: TsButtons.solid(
+                          minimumSize: const Size(0, 32),
+                          fontSize: 12),
+                      onPressed: widget.onCreateGroup,
+                      child: const Text('新建大任务'),
+                    ),
+                  if (widget.onCreateTask != null)
+                    TextButton(
+                      key: const Key('task-list-empty-create-task'),
+                      style: TsButtons.outline(height: 32),
+                      onPressed: widget.onCreateTask,
+                      child: const Text('新建小任务'),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _ungroupedHeader(int count) {
+    return Container(
+      key: const Key('task-group-ungrouped-header'),
+      margin: const EdgeInsets.fromLTRB(6, 2, 8, 2),
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
+      decoration: bezierDecoration(color: TsColors.surfaceAlt, radius: 8),
+      child: Row(
+        children: [
+          const SizedBox(width: 2),
+          Icon(Icons.inbox_outlined, size: 14, color: TsColors.textSecondary),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text('未分组',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: TsColors.textPrimary)),
+          ),
+          Text('$count 项',
+              style: TextStyle(fontSize: 10.5, color: TsColors.textFaint)),
+          if (widget.canEdit && widget.onCreateTask != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              key: const Key('task-group-ungrouped-create'),
+              tooltip: '在未分组新建小任务',
+              style: TsButtons.icon(size: 26),
+              onPressed: widget.onCreateTask,
+              icon: const Icon(Icons.add, size: 16),
+            ),
+          ] else
+            const SizedBox(width: 4),
+        ],
+      ),
     );
   }
 }
@@ -297,16 +495,26 @@ class TaskListHeader extends StatelessWidget {
   final DisplaySnapshot snapshot;
   final bool canEdit;
 
+  /// 顶部“新建”入口（0.5.1 任务 03）：新建大任务 / 新建未分组小任务。
+  /// 两个都为 null 时只显示原有标题/进度；只读时不显示入口。
+  final VoidCallback? onCreateGroup;
+  final VoidCallback? onCreateTask;
+
   const TaskListHeader({
     super.key,
     required this.snapshot,
     required this.canEdit,
+    this.onCreateGroup,
+    this.onCreateTask,
   });
+
+  bool get _hasCreateEntry =>
+      canEdit && (onCreateGroup != null || onCreateTask != null);
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
+      padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
       child: Row(
         children: [
           const Text('任务清单',
@@ -317,6 +525,34 @@ class TaskListHeader extends StatelessWidget {
             style: TextStyle(fontSize: 11.5, color: TsColors.textFaint),
           ),
           const Spacer(),
+          if (_hasCreateEntry)
+            BezierMenuTrigger<TaskListCreateAction>(
+              tooltip: '新建',
+              menuWidth: 190,
+              items: <BezierMenuItem<TaskListCreateAction>>[
+                if (onCreateGroup != null)
+                  const BezierMenuItem<TaskListCreateAction>(
+                    value: TaskListCreateAction.group,
+                    label: '新建大任务',
+                    icon: Icons.create_new_folder_outlined,
+                  ),
+                if (onCreateTask != null)
+                  const BezierMenuItem<TaskListCreateAction>(
+                    value: TaskListCreateAction.task,
+                    label: '新建小任务（未分组）',
+                    icon: Icons.add_task,
+                  ),
+              ],
+              onSelected: (action) => action == TaskListCreateAction.group
+                  ? onCreateGroup!()
+                  : onCreateTask!(),
+              child: SizedBox(
+                key: const Key('task-list-create'),
+                width: 26,
+                height: 26,
+                child: Icon(Icons.add, size: 17, color: TsColors.textSecondary),
+              ),
+            ),
           if (!canEdit)
             Tooltip(
               message: '分析进行中或正在查看历史版本，任务不可编辑',
@@ -549,6 +785,134 @@ class _TaskRowState extends State<TaskRow> {
                 ),
               ],
             ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 任务清单里的“大任务”组行：展开/收起、组名（长名省略+tooltip）、
+/// 空组「暂无任务」、完成进度、以及组行动作菜单（新建子任务/重命名/删除）。
+///
+/// 组行本身只做汇总与管理：它不接收执行/排程/依赖操作，那些仍定位到真实小任务。
+class _TaskGroupRow extends StatefulWidget {
+  const _TaskGroupRow({
+    required this.group,
+    required this.expanded,
+    required this.doneCount,
+    required this.totalCount,
+    required this.canEdit,
+    required this.onToggle,
+    required this.onAction,
+  });
+
+  final TaskGroup group;
+  final bool expanded;
+  final int doneCount;
+  final int totalCount;
+  final bool canEdit;
+  final VoidCallback onToggle;
+  final ValueChanged<TaskGroupAction>? onAction;
+
+  @override
+  State<_TaskGroupRow> createState() => _TaskGroupRowState();
+}
+
+class _TaskGroupRowState extends State<_TaskGroupRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final group = widget.group;
+    final empty = widget.totalCount == 0;
+    final summary = empty ? '暂无任务' : '${widget.doneCount}/${widget.totalCount} 已完成';
+    return FocusableActionDetector(
+      onShowHoverHighlight: (v) => setState(() => _hover = v),
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
+          widget.onToggle();
+          return null;
+        }),
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onToggle,
+          child: Container(
+            key: ValueKey('task-group-row-${group.id}'),
+            margin: const EdgeInsets.fromLTRB(4, 2, 6, 2),
+            padding: const EdgeInsets.fromLTRB(2, 5, 4, 5),
+            decoration: _hover
+                ? bezierDecoration(color: TsColors.surfaceAlt, radius: 8)
+                : null,
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: IconButton(
+                    key: Key('task-group-toggle-${group.id}'),
+                    tooltip: widget.expanded ? '收起大任务' : '展开大任务',
+                    style: TsButtons.icon(size: 24),
+                    padding: EdgeInsets.zero,
+                    onPressed: widget.onToggle,
+                    icon: Icon(
+                      widget.expanded
+                          ? Icons.keyboard_arrow_down
+                          : Icons.keyboard_arrow_right,
+                      size: 18,
+                      color: TsColors.textSecondary,
+                    ),
+                  ),
+                ),
+                Icon(Icons.folder_outlined,
+                    size: 14, color: TsColors.textSecondary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Tooltip(
+                    message: group.name,
+                    waitDuration: const Duration(milliseconds: 500),
+                    child: Text(
+                      group.name,
+                      key: Key('task-group-name-${group.id}'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: TsColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  summary,
+                  key: Key('task-group-summary-${group.id}'),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: empty ? TsColors.textFaint : TsColors.textSecondary,
+                  ),
+                ),
+                if (widget.onAction != null) ...[
+                  const SizedBox(width: 2),
+                  TaskGroupActionMenu(
+                    buttonKey: Key('task-group-actions-${group.id}'),
+                    canEdit: widget.canEdit,
+                    onAction: widget.onAction!,
+                  ),
+                ] else
+                  const SizedBox(width: 6),
+              ],
             ),
           ),
         ),

@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 
 import '../model/calendar.dart';
 import 'theme.dart';
+import 'widgets/bezier_menu.dart';
 import 'widgets/bezier_ui.dart';
 
 /// 一条被选中的蓝色预留。日期与分钟都来自草稿时间表的日期层。
@@ -410,26 +411,23 @@ class _TaskBindingPanelState extends State<TaskBindingPanel> {
             style: TextStyle(fontSize: 11, color: TsColors.textSecondary),
           )
         else
-          DropdownButtonFormField<String>(
-            key: const Key('task-binding-task-select'),
-            initialValue: _taskId,
-            isDense: true,
-            style: TextStyle(fontSize: 12, color: TsColors.textPrimary),
-            decoration: const InputDecoration(
-              labelText: '绑定到任务',
-              isDense: true,
-            ),
-            items: [
+          // 0.5.2 任务 02：目标任务下拉改用共享菜单表单控件。
+          BezierMenuFormField<String>(
+            fieldKey: const Key('task-binding-task-select'),
+            label: '绑定到任务',
+            valueLabel: _taskId == null
+                ? '选择任务'
+                : (widget.taskNames[_taskId] ?? _taskId!),
+            menuWidth: 260,
+            items: <BezierMenuItem<String>>[
               for (final taskId in _sortedTaskIds)
-                DropdownMenuItem<String>(
+                BezierMenuItem(
                   value: taskId,
-                  child: Text(
-                    widget.taskNames[taskId] ?? taskId,
-                    style: const TextStyle(fontSize: 12),
-                  ),
+                  label: widget.taskNames[taskId] ?? taskId,
+                  selected: taskId == _taskId,
                 ),
             ],
-            onChanged: (value) => setState(() => _taskId = value),
+            onSelected: (value) => setState(() => _taskId = value),
           ),
         const SizedBox(height: 8),
         _taskInfoRows(estimateMinutes, over),

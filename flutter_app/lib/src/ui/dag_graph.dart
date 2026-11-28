@@ -212,15 +212,35 @@ class _DagGraphViewState extends State<DagGraphView>
 
   /// Scrolls the minimum amount needed to bring [id] into view.
   ///
-  /// Deliberately NOT centering: centering the target used to shove the whole graph
-  /// sideways (selecting the middle task made the graph look centred instead of
-  /// left-aligned). A small margin keeps the node away from the pane edge.
+  /// 07：定位是“看清这个任务及其邻接关系”的动作。整体缩览（适应全部）仍允许
+  /// 55% 的概览比例；但低于可读比例时，定位会先把视图放大到 80% 左右再让节点
+  /// 可见，否则 55% 下节点标题只有约 7px，定位后仍读不清关联任务。
   void _reveal(String id) {
     final pos = _positions[id];
     if (pos == null) return;
-    final scale = _scaleOf(_transform.value).clamp(0.25, 1.6);
+    final currentScale = _scaleOf(_transform.value).clamp(0.25, 1.6);
+    final vw = _viewport.width;
+    final vh = _viewport.height;
     const margin = 16.0;
     const headerPad = 8.0;
+
+    if (currentScale < 0.8) {
+      // 以被定位节点的中心为锚点放大，避免把整张图甩到另一侧。
+      const targetScale = 0.8;
+      final nodeCenter = Offset(
+        pos.dx + nodeWidth / 2,
+        pos.dy + nodeHeight / 2,
+      );
+      final tx = vw / 2 - nodeCenter.dx * targetScale;
+      final ty = vh / 2 - nodeCenter.dy * targetScale;
+      _animateTo(_viewMatrix(targetScale, tx, ty));
+      _anchorTimers.add(Timer(const Duration(milliseconds: 320), () {
+        _captureAnchor(id);
+      }));
+      return;
+    }
+
+    final scale = currentScale;
     final current = _transform.value;
     var tx = current.getRow(0)[3];
     var ty = current.getRow(1)[3];
@@ -229,8 +249,6 @@ class _DagGraphViewState extends State<DagGraphView>
     final top = pos.dy * scale + ty;
     final right = left + nodeWidth * scale;
     final bottom = top + nodeHeight * scale;
-    final vw = _viewport.width;
-    final vh = _viewport.height;
 
     // Horizontal: only move when the node is outside the comfortable band.
     if (left < margin) {
@@ -334,6 +352,11 @@ class _DagGraphViewState extends State<DagGraphView>
                               snapshot: snap,
                               interaction: widget.interaction,
                               selected: selected == task.id,
+                              // 07：选中任务的前置/后续节点也要能一眼辨认，
+                              // 在 55% 缩览下仍然靠边框与底色区分。
+                              related: selected != null &&
+                                  selected != task.id &&
+                                  highlighted.contains(task.id),
                             ),
                           ),
                         ),
@@ -465,12 +488,17 @@ class _TaskNode extends StatelessWidget {
   final TaskInteraction interaction;
   final bool selected;
 
+  /// 07：选中节点的前置/后续邻接任务。用浅色底 + 提亮边框与普通节点区分，
+  /// 这样在 55% 全图缩览下也能一眼看出关系方向，而不是只靠连线粗细。
+  final bool related;
+
   const _TaskNode({
     super.key,
     required this.task,
     required this.snapshot,
     required this.interaction,
     required this.selected,
+    this.related = false,
   });
 
   @override
@@ -496,13 +524,18 @@ class _TaskNode extends StatelessWidget {
           interaction.selectAndReveal(task.id, anchor: rect, view: 'dag');
         },
         child: AnimatedContainer(
+          key: Key('dag-node-surface-${task.id}'),
           duration: const Duration(milliseconds: 120),
           decoration: bezierDecoration(
-            color: TsColors.surface,
+            color: related ? TsColors.accentSoft : TsColors.surface,
             radius: 10,
             border: Border.all(
-              color: selected ? TsColors.accent : TsColors.border,
-              width: selected ? 1.8 : 1,
+              color: selected
+                  ? TsColors.accent
+                  : related
+                      ? TsColors.accent.withValues(alpha: 0.55)
+                      : TsColors.border,
+              width: selected ? 1.8 : (related ? 1.3 : 1),
             ),
             boxShadow: [
               BoxShadow(
@@ -645,4 +678,3 @@ class _EdgePainter extends CustomPainter {
       old.highlighted != highlighted ||
       old.snapshot != snapshot;
 }
-

@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import '../model/session.dart';
 import '../model/settings.dart';
 import '../state/app_controller.dart';
+import './widgets/bezier_menu.dart';
 import './widgets/bezier_ui.dart';
 import 'theme.dart';
 import 'version_diff_dialog.dart';
@@ -97,28 +98,41 @@ class SummaryBar extends StatelessWidget {
               icon: const Icon(Icons.difference_outlined, size: 17),
             ),
           const SizedBox(width: 4),
-          PopupMenuButton<String>(
+          // 导出菜单使用共享菜单（灰底活动行、选中态统一）。
+          BezierMenuTrigger<String>(
+            key: const Key('summary-export-menu'),
             tooltip: '导出',
             enabled: version != null,
-            onSelected: (v) {
-              if (v == 'txt') onExportUser();
-              if (v == 'diag') onExportDiag();
-              if (v == 'materials') onShowMaterials?.call();
-              if (v == 'all') onExportAll?.call();
-            },
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                  value: 'txt', child: Text('导出任务计划（TXT）')),
-              const PopupMenuItem(
-                  value: 'diag', child: Text('导出结构化诊断（JSON，含内部评分）')),
+            menuWidth: 280,
+            items: <BezierMenuItem<String>>[
+              const BezierMenuItem(value: 'txt', label: '导出任务计划（TXT）'),
+              const BezierMenuItem(
+                  value: 'diag', label: '导出结构化诊断（JSON，含内部评分）'),
               if (onShowMaterials != null)
-                const PopupMenuItem(
-                    value: 'materials', child: Text('材料与补充记录')),
+                const BezierMenuItem(value: 'materials', label: '材料与补充记录'),
               if (onExportAll != null)
-                const PopupMenuItem(
-                    value: 'all', child: Text('导出全部会话历史（Markdown）')),
+                const BezierMenuItem(
+                    value: 'all', label: '导出全部会话历史（Markdown）'),
             ],
-            icon: const Icon(Icons.ios_share, size: 18),
+            onSelected: (value) {
+              if (value == 'txt') onExportUser();
+              if (value == 'diag') onExportDiag();
+              if (value == 'materials') onShowMaterials?.call();
+              if (value == 'all') onExportAll?.call();
+            },
+            childBuilder: (context, open, focused) => SizedBox(
+              width: 32,
+              height: 32,
+              child: Icon(
+                Icons.ios_share,
+                size: 18,
+                color: version == null
+                    ? TsColors.onButtonDisabled
+                    : (open || focused
+                        ? TsColors.accent
+                        : TsColors.textSecondary),
+              ),
+            ),
           ),
           IconButton(
             tooltip: '新建会话',

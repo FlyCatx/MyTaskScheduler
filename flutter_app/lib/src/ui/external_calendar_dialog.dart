@@ -21,6 +21,7 @@ import '../model/calendar.dart';
 import '../model/external_calendar.dart';
 import '../state/external_calendar_service.dart';
 import 'theme.dart';
+import 'widgets/bezier_menu.dart';
 import 'widgets/bezier_ui.dart';
 
 /// 打开系统「选择文件」对话框并返回绝对路径；返回空列表表示用户取消。
@@ -446,33 +447,43 @@ class _ExternalCalendarImportDialogState
           children: [
             Text('暂定/透明处理：',
                 style: TextStyle(fontSize: 11, color: TsColors.textSecondary)),
-            DropdownButton<ExternalBusyPolicy>(
+            // 0.5.2 任务 02：忙碌策略下拉改用共享菜单选择框。
+            BezierMenuSelect<ExternalBusyPolicy>(
               key: const Key('external-calendar-busy-policy'),
-              value: _busyPolicy,
-              isDense: true,
-              underline: const SizedBox.shrink(),
-              style: TextStyle(fontSize: 11.5, color: TsColors.textPrimary),
-              items: const [
-                DropdownMenuItem(
+              label: switch (_busyPolicy) {
+                ExternalBusyPolicy.opaqueOnly => '仅非透明占用',
+                ExternalBusyPolicy.tentativeCountsAsBusy => '暂定也算占用',
+                ExternalBusyPolicy.allCountsAsBusy => '透明也算占用',
+              },
+              width: 128,
+              height: 30,
+              radius: 7,
+              fontSize: 11.5,
+              paddingH: 8,
+              menuWidth: 190,
+              enabled: !_busy,
+              items: <BezierMenuItem<ExternalBusyPolicy>>[
+                BezierMenuItem(
                   value: ExternalBusyPolicy.opaqueOnly,
-                  child: Text('仅非透明占用', style: TextStyle(fontSize: 11.5)),
+                  label: '仅非透明占用',
+                  selected: _busyPolicy == ExternalBusyPolicy.opaqueOnly,
                 ),
-                DropdownMenuItem(
+                BezierMenuItem(
                   value: ExternalBusyPolicy.tentativeCountsAsBusy,
-                  child: Text('暂定也算占用', style: TextStyle(fontSize: 11.5)),
+                  label: '暂定也算占用',
+                  selected: _busyPolicy ==
+                      ExternalBusyPolicy.tentativeCountsAsBusy,
                 ),
-                DropdownMenuItem(
+                BezierMenuItem(
                   value: ExternalBusyPolicy.allCountsAsBusy,
-                  child: Text('透明也算占用', style: TextStyle(fontSize: 11.5)),
+                  label: '透明也算占用',
+                  selected: _busyPolicy == ExternalBusyPolicy.allCountsAsBusy,
                 ),
               ],
-              onChanged: _busy
-                  ? null
-                  : (value) {
-                      if (value == null) return;
-                      setState(() => _busyPolicy = value);
-                      _refreshPreview();
-                    },
+              onSelected: (value) {
+                setState(() => _busyPolicy = value);
+                _refreshPreview();
+              },
             ),
           ],
         ),

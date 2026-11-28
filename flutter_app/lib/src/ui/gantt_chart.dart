@@ -79,8 +79,8 @@ class _GanttPanelState extends State<GanttPanel> {
   Widget build(BuildContext context) {
     final calendar = _mode == 'calendar';
     // 0.3.0：模式选择器不再单独占一行（图 6 红框的空行）。日历模式下它被并入日历
-    // 工具带（CalendarGanttView 的 _toolbar，排在日/周之前），相对工时模式才在
-    // 图表上方保留一小行“模式选择 + 返回日历”，因为该视图没有日/周/自动安排。
+    // 工具带（CalendarGanttView 的 _toolbar，排在日/周之前）；相对工时模式只在图表
+    // 上方保留紧邻的“日历排程／相对工时”切换（0.5.2 任务 04 删除了返回日历与说明）。
     if (calendar) {
       return CalendarGanttView(
         snapshot: widget.snapshot,
@@ -101,16 +101,18 @@ class _GanttPanelState extends State<GanttPanel> {
           child: GanttChartView(
             snapshot: widget.snapshot,
             interaction: widget.interaction,
+            groups: ganttGroupsFromVersion(widget.version),
           ),
         ),
       ],
     );
   }
 
-  /// 相对工时视图顶部的薄工具行：模式选择 + 返回日历 + 必要说明。
+  /// 相对工时视图顶部的薄工具行：只保留紧邻的「日历排程／相对工时」模式切换。
   ///
-  /// 仅日历有效的操作（日/周、可用时间、自动安排、重排全部）不在这里出现；
-  /// 用户仍可点“日历排程”或“返回日历”切回日历视图，模式照旧经
+  /// 0.5.2 任务 04：图 4 红框里的「返回日历」按钮与“相对工时不使用日历时间轴…”
+  /// 整段说明已删除——两种视图往返只依赖这个模式切换；仅日历有效的操作（日/周、
+  /// 可用时间、自动安排、重排全部）本来就不在这个视图出现，模式仍经
   /// [GanttPanel.onModeChanged] 写回 `setGanttMode`。
   Widget _relativeModeBar() {
     return Padding(
@@ -125,40 +127,24 @@ class _GanttPanelState extends State<GanttPanel> {
             height: 30,
             onChanged: _onModeSelected,
           ),
-          TextButton.icon(
-            key: const Key('gantt-back-to-calendar'),
-            style: TsButtons.inline(fontSize: 11.5),
-            onPressed: () => _setMode('calendar'),
-            icon: const Icon(Icons.calendar_month_outlined, size: 14),
-            label: const Text('返回日历'),
-          ),
-          Text(
-            '相对工时不使用日历时间轴，日/周与自动安排只在日历视图可用。',
-            style: TextStyle(fontSize: 11, color: TsColors.textFaint),
-          ),
         ],
       ),
     );
   }
 }
 
-/// One row of the chart: either a caption (section separator) or a task.
-class _RowSpec {
-  final String? caption;
-  final DisplayTask? task;
-  const _RowSpec.caption(this.caption) : task = null;
-  const _RowSpec.task(this.task) : caption = null;
-  bool get isCaption => caption != null;
-}
-
 class GanttChartView extends StatefulWidget {
   final DisplaySnapshot snapshot;
   final TaskInteraction interaction;
+
+  /// 分组描述（由版本组表适配）；为空时保持 0.5.0 的未分组顺序。
+  final List<GanttGroupView> groups;
 
   const GanttChartView({
     super.key,
     required this.snapshot,
     required this.interaction,
+    this.groups = const <GanttGroupView>[],
   });
 
   @override
@@ -168,6 +154,7 @@ class GanttChartView extends StatefulWidget {
 class _GanttChartViewState extends State<GanttChartView> {
   static const double labelWidth = 214;
   static const double rowHeight = 40;
+  static const double groupHeight = 52;
   static const double captionHeight = 26;
   static const double headerHeight = 34;
 
@@ -178,6 +165,45 @@ class _GanttChartViewState extends State<GanttChartView> {
   final List<Timer> _anchorTimers = [];
   double _hOffset = 0;
   double _pxPerHour = 48;
+
+  /// 已展开的真实组 ID；空 = 全部收起（初始显示组摘要）。
+  final Set<String> _expandedGroupIds = <String>{};
+
+  /// 未分组伪组默认展开，保证旧任务可见。
+  bool _ungroupedExpanded = true;
+
+  bool _groupExpanded(String groupId) => groupId == kGanttUngroupedGroupId
+      ? _ungroupedExpanded
+      : _expandedGroupIds.contains(groupId);
+
+  void _toggleGroup(GanttGroupView group, {required bool isUngrouped}) {
+    setState(() {
+      if (isUngrouped) {
+        _ungroupedExpanded = !_ungroupedExpanded;
+        return;
+      }
+      if (!_expandedGroupIds.add(group.id)) {
+        _expandedGroupIds.remove(group.id);
+      }
+    });
+  }
+
+  /// 任务所属组（真实组或未分组伪组）；无分组返回 null。
+  GanttGroupView? _groupOfTask(String taskId) {
+    if (widget.groups.isEmpty) return null;
+    final claimed = <String>{};
+    for (final group in widget.groups) {
+      for (final id in group.taskIds) {
+        if (!claimed.add(id)) continue;
+        if (id == taskId) return group;
+      }
+    }
+    return const GanttGroupView(
+      id: kGanttUngroupedGroupId,
+      name: '未分组',
+      taskIds: <String>[],
+    );
+  }
 
   @override
   void initState() {
@@ -245,7 +271,28 @@ class _GanttChartViewState extends State<GanttChartView> {
   }
 
   /// Scrolls AND pans so the target row/bar is genuinely visible.
+  ///
+  /// 定位命中折叠组内的子任务时先展开所属组，等一帧布局完成后再滚动。
   void _reveal(String id) {
+    final group = _groupOfTask(id);
+    final collapsed = group != null && !_groupExpanded(group.id);
+    if (collapsed) {
+      setState(() {
+        if (group.id == kGanttUngroupedGroupId) {
+          _ungroupedExpanded = true;
+        } else {
+          _expandedGroupIds.add(group.id);
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _revealNow(id);
+      });
+      return;
+    }
+    _revealNow(id);
+  }
+
+  void _revealNow(String id) {
     final ctx = _keys[id]?.currentContext;
     if (ctx != null) {
       Scrollable.ensureVisible(
@@ -266,36 +313,12 @@ class _GanttChartViewState extends State<GanttChartView> {
     );
   }
 
-  List<_RowSpec> _rows() {
-    final snap = widget.snapshot;
-    final scheduled = <DisplayTask>[];
-    for (final id in snap.order) {
-      final t = snap.byId(id);
-      if (t != null && t.scheduleState == ScheduleState.scheduled) {
-        scheduled.add(t);
-      }
-    }
-    final completed = <DisplayTask>[];
-    final unscheduled = <DisplayTask>[];
-    for (final t in snap.tasks) {
-      if (t.scheduleState == ScheduleState.completed) {
-        completed.add(t);
-      } else if (t.scheduleState != ScheduleState.scheduled) {
-        unscheduled.add(t);
-      }
-    }
-    return <_RowSpec>[
-      for (final t in scheduled) _RowSpec.task(t),
-      if (completed.isNotEmpty) ...[
-        const _RowSpec.caption('已完成（不占用剩余时间）'),
-        for (final t in completed) _RowSpec.task(t),
-      ],
-      if (unscheduled.isNotEmpty) ...[
-        const _RowSpec.caption('未排期'),
-        for (final t in unscheduled) _RowSpec.task(t),
-      ],
-    ];
-  }
+  /// 与日历甘特共用同一可见行顺序（唯一来源，左标签/画布同序）。
+  List<GanttRow> _rows() => buildGanttRows(
+        snapshot: widget.snapshot,
+        groups: widget.groups,
+        isExpanded: _groupExpanded,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -428,15 +451,17 @@ class _GanttChartViewState extends State<GanttChartView> {
 
   // --------------------------------------------------------------- cells
 
-  Widget _labelCell(_RowSpec spec) {
+  Widget _labelCell(GanttRow spec) {
     if (spec.isCaption) {
       return SizedBox(
         height: captionHeight,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+          padding: EdgeInsets.fromLTRB(4 + spec.depth * 14, 8, 4, 0),
           child: Align(
             alignment: Alignment.centerLeft,
             child: Text(spec.caption!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     fontSize: 11,
                     color: TsColors.textFaint,
@@ -445,6 +470,7 @@ class _GanttChartViewState extends State<GanttChartView> {
         ),
       );
     }
+    if (spec.isGroup) return _groupLabelCell(spec);
     final task = spec.task!;
     final palette = StatusPalette.of(task.status);
     final selected = widget.interaction.selectedTaskId == task.id;
@@ -466,7 +492,8 @@ class _GanttChartViewState extends State<GanttChartView> {
           ),
           child: Container(
             color: selected ? TsColors.accentSoft : Colors.transparent,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: EdgeInsets.only(
+                left: 6 + spec.depth * 14, right: 6),
             child: Row(
               children: [
                 Container(
@@ -482,7 +509,11 @@ class _GanttChartViewState extends State<GanttChartView> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12)),
                 ),
-                if (task.estimateKnown)
+                if (task.isDone)
+                  Text('已完成',
+                      style:
+                          TextStyle(fontSize: 10.5, color: TsColors.textFaint))
+                else if (task.estimateKnown)
                   Text(task.estimateLabel,
                       style:
                           TextStyle(fontSize: 10.5, color: TsColors.textFaint)),
@@ -494,8 +525,81 @@ class _GanttChartViewState extends State<GanttChartView> {
     );
   }
 
-  Widget _barCell(_RowSpec spec, double timelineWidth) {
+  /// 组摘要标签（相对工时视图）：展开/收起 + 名称 + 进度。
+  Widget _groupLabelCell(GanttRow spec) {
+    final group = spec.group!;
+    final expanded = _groupExpanded(group.id);
+    final progress = _groupProgressText(group);
+    return SizedBox(
+      key: _keyFor('group:${group.id}'),
+      height: groupHeight,
+      child: InkWell(
+        key: Key('gantt-group-toggle-${group.id}'),
+        borderRadius: BorderRadius.circular(6),
+        onTap: () => _toggleGroup(group, isUngrouped: spec.isUngrouped),
+        child: Container(
+          color: spec.isUngrouped
+              ? Colors.transparent
+              : TsColors.surfaceAlt.withValues(alpha: 0.55),
+          padding: const EdgeInsets.fromLTRB(2, 3, 6, 3),
+          child: Row(
+            children: [
+              Icon(expanded ? Icons.expand_more : Icons.chevron_right,
+                  size: 16, color: TsColors.textSecondary),
+              const SizedBox(width: 2),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(group.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            height: 1.2,
+                            fontWeight: FontWeight.w600,
+                            color: TsColors.textPrimary)),
+                    if (progress.isNotEmpty) ...[
+                      const SizedBox(height: 1),
+                      Text(progress,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 10, color: TsColors.textFaint)),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _groupProgressText(GanttGroupView group) {
+    if (group.taskIds.isEmpty) return '暂无任务';
+    var completed = 0;
+    var scheduled = 0;
+    var unknown = false;
+    for (final id in group.taskIds) {
+      final task = widget.snapshot.byId(id);
+      if (task == null) continue;
+      if (task.isDone) completed++;
+      if (!task.estimateKnown) unknown = true;
+      final start = task.startHours;
+      final end = task.endHours;
+      if (start != null && end != null) scheduled++;
+    }
+    if (scheduled == 0) return '完成 $completed/${group.taskIds.length} · 未排期';
+    return '完成 $completed/${group.taskIds.length} · 已排 $scheduled 段'
+        '${unknown ? ' · 工时待确认' : ''}';
+  }
+
+  Widget _barCell(GanttRow spec, double timelineWidth) {
     if (spec.isCaption) return const SizedBox(height: captionHeight);
+    if (spec.isGroup) return _groupBarCell(spec, timelineWidth);
     final task = spec.task!;
     final palette = StatusPalette.of(task.status);
     final selected = widget.interaction.selectedTaskId == task.id;
@@ -622,8 +726,182 @@ class _GanttChartViewState extends State<GanttChartView> {
     );
   }
 
+  /// 组条（相对工时坐标）：覆盖已排子任务的最早开始至最晚结束。
+  ///
+  /// 只读汇总，不接收叶子的拖动/开始/结束/完成；点击只展开/收起。
+  Widget _groupBarCell(GanttRow spec, double timelineWidth) {
+    final group = spec.group!;
+    var completed = 0;
+    var unknown = false;
+    double? start;
+    double? end;
+    for (final id in group.taskIds) {
+      final task = widget.snapshot.byId(id);
+      if (task == null) continue;
+      if (task.isDone) completed++;
+      if (!task.estimateKnown) unknown = true;
+      final s = task.startHours;
+      final e = task.endHours;
+      if (s != null && e != null && e > s) {
+        if (start == null || s < start) start = s;
+        if (end == null || e > end) end = e;
+      }
+    }
+    if (start == null || end == null) {
+      return SizedBox(
+        height: groupHeight,
+        child: Stack(
+          children: [
+            for (var h = 0; h * _pxPerHour < timelineWidth; h++)
+              Positioned(
+                left: h * _pxPerHour + 6,
+                top: 0,
+                bottom: 0,
+                child: Container(width: 0.6, color: TsColors.border),
+              ),
+            Positioned(
+              left: 10,
+              top: groupHeight / 2 - 9,
+              child: Text(
+                group.taskIds.isEmpty ? '暂无任务' : '未排期',
+                style: TextStyle(fontSize: 10.5, color: TsColors.textFaint),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final left = start * _pxPerHour + 6;
+    final width = math.max(24.0, (end - start) * _pxPerHour);
+    return SizedBox(
+      height: groupHeight,
+      child: Stack(
+        children: [
+          for (var h = 0; h * _pxPerHour < timelineWidth; h++)
+            Positioned(
+              left: h * _pxPerHour + 6,
+              top: 0,
+              bottom: 0,
+              child: Container(width: 0.6, color: TsColors.border),
+            ),
+          Positioned(
+            left: left,
+            top: (groupHeight - 26) / 2,
+            height: 26,
+            width: width,
+            child: _RelativeGroupBar(
+              group: group,
+              isUngrouped: spec.isUngrouped,
+              completed: completed,
+              total: group.taskIds.length,
+              startHours: start,
+              endHours: end,
+              hasUnknownEstimate: unknown,
+              onTap: () => _toggleGroup(group, isUngrouped: spec.isUngrouped),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   String _fmt(double v) =>
       v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
+}
+
+/// 相对工时视图的组汇总条（只读 + 进度填充）。
+class _RelativeGroupBar extends StatefulWidget {
+  final GanttGroupView group;
+  final bool isUngrouped;
+  final int completed;
+  final int total;
+  final double startHours;
+  final double endHours;
+  final bool hasUnknownEstimate;
+  final VoidCallback onTap;
+
+  const _RelativeGroupBar({
+    required this.group,
+    required this.isUngrouped,
+    required this.completed,
+    required this.total,
+    required this.startHours,
+    required this.endHours,
+    required this.hasUnknownEstimate,
+    required this.onTap,
+  });
+
+  @override
+  State<_RelativeGroupBar> createState() => _RelativeGroupBarState();
+}
+
+class _RelativeGroupBarState extends State<_RelativeGroupBar> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = widget.total <= 0
+        ? 0.0
+        : (widget.completed / widget.total).clamp(0.0, 1.0);
+    String fmt(double v) =>
+        v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
+    final duration = widget.endHours - widget.startHours;
+    final label = '${widget.completed}/${widget.total} · ${fmt(duration)} h'
+        '${widget.hasUnknownEstimate ? ' · 工时待确认' : ''}';
+    return Tooltip(
+      message: '${fmt(widget.startHours)}–${fmt(widget.endHours)} h'
+          ' · 完成 ${widget.completed}/${widget.total}',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          key: ValueKey('gantt-group-bar-${widget.group.id}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            decoration: bezierDecoration(
+              color: _hover ? TsColors.surfaceAlt : TsColors.accentSoft,
+              radius: 6,
+              border:
+                  Border.all(color: TsColors.accent.withValues(alpha: 0.55)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: ratio,
+                  heightFactor: 1,
+                  child: ColoredBox(
+                    color: TsColors.accent.withValues(alpha: 0.22),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: TsColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Banner extends StatelessWidget {

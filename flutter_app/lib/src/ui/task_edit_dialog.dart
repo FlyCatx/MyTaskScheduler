@@ -7,6 +7,8 @@
 import 'package:flutter/material.dart';
 
 import '../model/plan.dart';
+import '../model/task_group.dart';
+import './widgets/bezier_menu.dart';
 import './widgets/bezier_ui.dart';
 import 'theme.dart';
 
@@ -16,11 +18,16 @@ class TaskEditResult {
   final String? deadline;
   final List<String> dependsOn;
 
+  /// 0.5.1：编辑后任务所属大任务（null = 未分组）。调用方与当前归属比较后，
+  /// 通过 AppController.moveTaskToGroup 走正式版本保存路径。
+  final String? groupId;
+
   const TaskEditResult({
     required this.name,
     required this.estimatedHours,
     required this.deadline,
     required this.dependsOn,
+    this.groupId,
   });
 }
 
@@ -28,7 +35,19 @@ class TaskEditDialog extends StatefulWidget {
   final TaskRecord task;
   final List<TaskRecord> allTasks;
 
-  const TaskEditDialog({super.key, required this.task, required this.allTasks});
+  /// 0.5.1：当前版本的分组表；空表时不显示“所属大任务”选择（旧数据零干扰）。
+  final List<TaskGroup> groups;
+
+  /// 任务当前所属组 ID；null = 未分组。
+  final String? initialGroupId;
+
+  const TaskEditDialog({
+    super.key,
+    required this.task,
+    required this.allTasks,
+    this.groups = const <TaskGroup>[],
+    this.initialGroupId,
+  });
 
   @override
   State<TaskEditDialog> createState() => _TaskEditDialogState();
@@ -40,6 +59,7 @@ class _TaskEditDialogState extends State<TaskEditDialog> {
   late final TextEditingController _deadline;
   late final TextEditingController _depSearch;
   late Set<String> _deps;
+  late String? _groupId;
   String? _error;
   String _hourUnit = 'h'; // h | min
 
@@ -54,6 +74,15 @@ class _TaskEditDialogState extends State<TaskEditDialog> {
     _deadline = TextEditingController(text: widget.task.deadline ?? '');
     _depSearch = TextEditingController();
     _deps = widget.task.dependsOn.toSet();
+    _groupId = widget.initialGroupId;
+  }
+
+  String get _groupLabel {
+    if (_groupId == null) return '未分组';
+    for (final group in widget.groups) {
+      if (group.id == _groupId) return group.name;
+    }
+    return '未分组';
   }
 
   static String _trim(double v) =>
@@ -107,6 +136,7 @@ class _TaskEditDialogState extends State<TaskEditDialog> {
       estimatedHours: hours,
       deadline: deadline.isEmpty ? null : deadline,
       dependsOn: _deps.toList(growable: false),
+      groupId: _groupId,
     ));
   }
 
@@ -257,6 +287,41 @@ class _TaskEditDialogState extends State<TaskEditDialog> {
                   ),
                 ],
               ),
+              if (widget.groups.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Text('所属大任务',
+                        style: TextStyle(
+                            fontSize: 11.5, color: TsColors.textFaint)),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: BezierMenuSelect<String?>(
+                        key: const Key('task-edit-group'),
+                        label: _groupLabel,
+                        width: 240,
+                        menuWidth: 280,
+                        tooltip: '所属大任务（未分组也可）',
+                        items: <BezierMenuItem<String?>>[
+                          const BezierMenuItem<String?>(
+                            value: null,
+                            label: '未分组',
+                            icon: Icons.inbox_outlined,
+                          ),
+                          for (final group in widget.groups)
+                            BezierMenuItem<String?>(
+                              value: group.id,
+                              label: group.name,
+                              icon: Icons.folder_outlined,
+                              selected: _groupId == group.id,
+                            ),
+                        ],
+                        onSelected: (id) => setState(() => _groupId = id),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 14),
               Text('前置任务（可多选；依赖图是 DAG，不允许成环）',
                   style: TextStyle(fontSize: 11.5, color: TsColors.textFaint)),
@@ -347,4 +412,3 @@ class _TaskEditDialogState extends State<TaskEditDialog> {
     );
   }
 }
-

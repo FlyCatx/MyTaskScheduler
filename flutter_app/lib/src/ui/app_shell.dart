@@ -15,11 +15,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app_info.dart';
 import '../ffi/native_gateway.dart';
 import '../model/calendar.dart';
 import '../model/display.dart';
 import '../model/session.dart';
 import '../model/shortcuts.dart';
+import '../model/task_group.dart';
 import '../state/app_controller.dart';
 import '../state/execution/effort_review_service.dart';
 import '../state/execution/effort_stats.dart';
@@ -53,6 +55,8 @@ import 'settings_dialog.dart';
 import './widgets/status_strip.dart';
 import 'summary_bar.dart';
 import 'task_edit_dialog.dart';
+import 'analysis/group_commit_preview_host.dart';
+import 'task_group_dialog.dart';
 import 'task_list.dart';
 import 'theme.dart';
 import 'title_bar.dart';
@@ -185,6 +189,10 @@ class _AppShellState extends State<AppShell> {
 
   /// 底部输入带（含账号入口）：通知宿主按它实测的高度上移，保证不盖住账号入口。
   final GlobalKey _bottomBandKey = GlobalKey(debugLabel: 'shell-bottom-band');
+
+  /// 0.5.2 任务 07：当前最左会话栏的实际宽度（常驻/抽屉 = 完整会话栏；收起 = rail）。
+  /// 每次布局写入，通知宿主据此把应用内通知限制在会话栏内。
+  double _noticeLeftColumnWidth = kSidebarWidth;
   bool _anchorSyncScheduled = false;
 
   /// 已被临时通知覆盖的状态条文案：同一事件不再同时出“顶部状态条 + 左下通知”。
@@ -208,6 +216,19 @@ class _AppShellState extends State<AppShell> {
     // AppController's own notifier chain — the shell must listen to it separately or
     // the detail card would never appear.
     c.interaction.addListener(_onControllerChanged);
+    // 0.5.1 任务 02：提交前“确认建议组织关系”的 UI 接缝。用 AppShell 自己的 context（
+    // 不用全局 navigatorKey，避免 MaterialApp 切换时 GlobalKey 冲突导致首帧不挂载）。
+    installTaskGroupCommitDecisionHook(
+      controller: c,
+      contextProvider: () => context,
+      taskNamesById: () {
+        final version = c.viewVersion;
+        if (version == null) return const <String, String>{};
+        return <String, String>{
+          for (final task in version.tasks) task.id: task.name,
+        };
+      },
+    );
     // 0.3.0（R4-B）：通知宿主是全局单例（挂在 bootstrap 的 MaterialApp.builder，
     // 位于 Navigator 之上）。新的 Shell 接管时清掉上一实例的残留并清掉旧计时器；
     // 控制器里若已有附件反馈（例如窗口重建），按同一宿主补投一次。
@@ -231,7 +252,7 @@ class _AppShellState extends State<AppShell> {
       try {
         if (!gw.takeNotificationClick()) return;
         // 原生只有“点击过”一个布尔标志，无法区分是哪条通知；按最近一次
-        // “被系统接受”的通知类型回落：歧义时打开全局日程列表（任务书要求）。
+        // “被系统接受”的通知类型回落：歧义时打开全局日程列表。
         final reminders = widget.reminders;
         final scheduleAt = reminders?.lastAcceptedAt;
         final analysisAt = _analysisNotificationAt;
@@ -373,6 +394,7 @@ class _AppShellState extends State<AppShell> {
     c.removeListener(_onControllerChanged);
     s.removeListener(_onSettingsChanged);
     c.interaction.removeListener(_onControllerChanged);
+    uninstallAllTaskGroupCommitHooks(c);
     AppNotices.instance.removeListener(_onNoticesChanged);
     // 同步取消未完成的自动关闭计时器并丢弃仍引用本 State 的撤销回调；
     // 不 notify——树正在销毁，避免在卸载阶段触发祖先重建。
@@ -658,7 +680,7 @@ class _AppShellState extends State<AppShell> {
     if (prefs.notifySystem && conversationId != null) {
       final gw = c.gateway;
       try {
-        final title = succeeded ? 'TaskScheduler · 分析完成' : 'TaskScheduler · 分析失败';
+        final title = succeeded ? '$kAppName · 分析完成' : '$kAppName · 分析失败';
         final body = succeeded
             ? '${c.conversation?.listTitle ?? '会话'}：已生成新版本'
             : '${c.conversation?.listTitle ?? '会话'}：${_short(error ?? status)}';
@@ -824,6 +846,13 @@ class _AppShellState extends State<AppShell> {
               // 常驻侧栏 = 宽屏 && 用户想要；窄屏永远不常驻，只用临时抽屉。
               final residentSidebar = wide && _sidebarWanted;
               final drawerOpen = !wide && _sidebarDrawerOpen;
+              // 通知只画在最左会话栏里：抽屉展开时按完整会话栏宽度，收起时只剩 rail
+              // （宽度低于可读阈值后宿主不再绘制跨栏浮层）。
+              _noticeLeftColumnWidth =
+                  (residentSidebar || drawerOpen) ? kSidebarWidth : kRailWidth;
+              // 窗口缩放/侧栏形态切换只重跑 LayoutBuilder（不一定重建 AppShell），
+              // 因此在这里也登记一次通知锚点同步，保证宽度/底边随布局更新。
+              _scheduleBottomAnchorSync();
               /*
                * Three full-width bands instead of two independent columns:
                *   top    — sidebar title | summary bar      (same height)
@@ -1071,7 +1100,8 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  /// 通知锚点：底部输入带（含账号入口）实测高度 + 间距 = 宿主距窗口底边的距离。
+  /// 通知锚点：底部输入带（含账号入口）实测高度 + 间距 = 宿主距窗口底边的距离；
+  /// 同时写入最左会话栏宽度，供通知宿主把卡片限制在会话栏内（0.5.2 任务 07）。
   /// 只在布局结束后量一次，缩放窗口/换字号时随 build 重新测量，不依赖固定像素。
   void _scheduleBottomAnchorSync() {
     if (_anchorSyncScheduled) return;
@@ -1080,8 +1110,10 @@ class _AppShellState extends State<AppShell> {
       _anchorSyncScheduled = false;
       if (!mounted) return;
       final object = _bottomBandKey.currentContext?.findRenderObject();
-      if (object is! RenderBox || !object.hasSize) return;
-      AppNotices.instance.setBottomInset(object.size.height + 12);
+      if (object is RenderBox && object.hasSize) {
+        AppNotices.instance.setBottomInset(object.size.height + 12);
+      }
+      AppNotices.instance.setLeftColumnWidth(_noticeLeftColumnWidth);
     });
   }
 
@@ -1089,6 +1121,16 @@ class _AppShellState extends State<AppShell> {
 
   Widget _buildMiddle(DisplaySnapshot? snapshot, Map<String, String> reviewNotes,
       RunState? run) {
+    // 0.5.1：分组是版本元数据（DisplaySnapshot 不带组）。空计划（无任务但有版本）也
+    // 需要显示任务清单，才能从这里新建大任务/小任务；没有任何版本时保留引导空态。
+    final groups = c.taskGroups;
+    final listSnapshot = snapshot ??
+        (c.conversation != null ? const DisplaySnapshot() : null);
+    // 空会话（连版本都还没有）也允许从这里建第一个大任务；历史版本仍只读。
+    final emptyConversation = c.conversation != null &&
+        c.viewVersion == null &&
+        (c.conversation?.versions.isEmpty ?? false);
+    final canEditList = (c.canEditPlan || emptyConversation) && run == null;
     return LayoutBuilder(builder: (context, constraints) {
       final available = constraints.maxWidth;
       final maxList = (available * 0.62).clamp(_minListWidth, _maxListWidth);
@@ -1122,11 +1164,15 @@ class _AppShellState extends State<AppShell> {
                   children: [
                     SizedBox(
                       width: _listWidth,
-                      child: snapshot == null
+                      child: listSnapshot == null
                           ? const SizedBox.shrink()
                           : TaskListHeader(
-                              snapshot: snapshot,
-                              canEdit: c.canEditPlan && run == null,
+                              snapshot: listSnapshot,
+                              canEdit: canEditList,
+                              onCreateGroup:
+                                  canEditList ? _createTaskGroup : null,
+                              onCreateTask:
+                                  canEditList ? _createUngroupedTask : null,
                             ),
                     ),
                     const SizedBox(width: 7),
@@ -1155,16 +1201,24 @@ class _AppShellState extends State<AppShell> {
                       width: _listWidth,
                       child: Container(
                         color: TsColors.surface,
-                        child: snapshot == null
+                        child: listSnapshot == null
                             ? const _EmptyState()
                             : TaskListView(
-                                snapshot: snapshot,
+                                snapshot: listSnapshot,
                                 interaction: c.interaction,
-                                canEdit: c.canEditPlan && run == null,
+                                canEdit: canEditList,
                                 reviewNotes: reviewNotes,
                                 showCompleted: s.prefs.showCompletedTasks,
                                 executionPendingTaskIds:
                                     c.executionPendingTaskIds,
+                                groups: groups,
+                                onGroupAction: canEditList
+                                    ? _onTaskGroupAction
+                                    : null,
+                                onCreateGroup:
+                                    canEditList ? _createTaskGroup : null,
+                                onCreateTask:
+                                    canEditList ? _createUngroupedTask : null,
                                 filter: _taskFilter,
                                 query: _taskQuery,
                                 onFilter: (value) =>
@@ -1328,7 +1382,13 @@ class _AppShellState extends State<AppShell> {
           canEdit: c.canEditPlan,
           onEdit: () => _editTask(task, snapshot),
           onCycleCondition: (index) => _cycleCondition(task, index, snapshot),
-          executionSection: _buildExecutionSection(task),
+          executionSection: _buildExecutionActions(task),
+          executionStats: _buildExecutionStats(task),
+          groupName: c.taskGroups.isEmpty
+              ? null
+              : (c.taskGroupNameOf(
+                      c.taskGroupIdForTask(task.id) ?? '') ??
+                  '未分组'),
         ),
       ),
     );
@@ -1388,11 +1448,18 @@ class _AppShellState extends State<AppShell> {
     final version = c.viewVersion;
     final record = version?.plan.taskById(view.id);
     if (version == null || record == null) return;
+    final groups = c.taskGroups;
+    final currentGroupId = c.taskGroupIdForTask(view.id);
     final result = await showDialog<TaskEditResult>(
       context: context,
-      builder: (_) => TaskEditDialog(task: record, allTasks: version.tasks),
+      builder: (_) => TaskEditDialog(
+        task: record,
+        allTasks: version.tasks,
+        groups: groups,
+        initialGroupId: currentGroupId,
+      ),
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
     final ok = await c.updateTask(
       view.id,
       name: result.name,
@@ -1410,14 +1477,155 @@ class _AppShellState extends State<AppShell> {
         conversationScoped: true,
         suppressErrorText: c.errorMessage,
       );
-    } else {
-      _offerUndo();
+      return;
+    }
+    _offerUndo();
+    // 分组变更走独立的一次正式版本提交；失败时字段编辑已保存、分组保持原样，
+    // 明确提示而不是假装整体成功。
+    if (result.groupId != currentGroupId) {
+      final moved = await c.moveTaskToGroup(
+        view.id,
+        groupId: result.groupId,
+        expectedRevision: c.viewVersion?.revision,
+      );
+      if (!mounted) return;
+      if (!moved.ok) {
+        _showNotice(
+          kind: AppNoticeKind.error,
+          message: '任务字段已保存，但所属大任务未改动：${moved.message}',
+          autoDismiss: null,
+          conversationScoped: true,
+        );
+      }
     }
   }
 
   Future<void> _toggleTask(String id) async {
     final ok = await c.toggleCompletion(id);
     if (ok && mounted) _offerUndo();
+  }
+
+  // ------------------------------------------------ 任务分组（0.5.1 任务 03）
+  //
+  // 所有写操作都走 AppController 的正式版本保存入口（createTaskGroup /
+  // renameTaskGroup / deleteTaskGroup* / createTask / moveTaskToGroup）；失败时
+  // 原版本不变，这里只负责展示原因并允许重试。expectedRevision 取打开编辑时的
+  // 版本 revision，连续点击/并发修改的第二次提交会被拒绝。
+
+  int? get _groupEditRevision => c.viewVersion?.revision;
+
+  Future<void> _createTaskGroup() async {
+    final created = await showTaskGroupNameDialog(
+      context,
+      title: '新建大任务',
+      confirmLabel: '创建',
+      onSubmit: (name) async {
+        final result = await c.createTaskGroup(
+          name: name,
+          expectedRevision: _groupEditRevision,
+        );
+        return result.ok ? null : result.message;
+      },
+    );
+    if (created == null || !mounted) return;
+    _showSnack('已新建大任务「$created」');
+  }
+
+  Future<void> _renameTaskGroup(TaskGroup group) async {
+    final renamed = await showTaskGroupNameDialog(
+      context,
+      title: '重命名大任务',
+      confirmLabel: '保存',
+      initialName: group.name,
+      onSubmit: (name) async {
+        final result = await c.renameTaskGroup(
+          groupId: group.id,
+          name: name,
+          expectedRevision: _groupEditRevision,
+        );
+        return result.ok ? null : result.message;
+      },
+    );
+    if (renamed == null || !mounted) return;
+    _showSnack('已重命名为「$renamed」');
+  }
+
+  void _onTaskGroupAction(TaskGroup group, TaskGroupAction action) {
+    switch (action) {
+      case TaskGroupAction.createChild:
+        _createTaskInGroup(group);
+      case TaskGroupAction.rename:
+        _renameTaskGroup(group);
+      case TaskGroupAction.delete:
+        _deleteTaskGroup(group);
+    }
+  }
+
+  Future<void> _createUngroupedTask() => _createTaskInGroup(null);
+
+  Future<void> _createTaskInGroup(TaskGroup? group) async {
+    final created = await showTaskCreateDialog(
+      context,
+      groupName: group?.name,
+      onSubmit: (draft) async {
+        final result = await c.createTask(
+          name: draft.name,
+          groupId: group?.id,
+          estimatedHours: draft.estimatedHours,
+          deadline: draft.deadline,
+          expectedRevision: _groupEditRevision,
+        );
+        return result.ok ? null : result.message;
+      },
+    );
+    if (created == null || !mounted) return;
+    _showSnack('已新建小任务「${created.name}」');
+  }
+
+  Future<void> _deleteTaskGroup(TaskGroup group) async {
+    // 预览只读：影响数量 + 依赖/执行记录/计时/删空计划等保护原因。
+    final preview = c.previewDeleteTaskGroup(group.id);
+    final memberCount =
+        preview.groupExists ? preview.memberTaskIds.length : group.taskIds.length;
+    TaskGroupEditResult? result;
+    final choice = await showTaskGroupDeleteDialog(
+      context,
+      groupName: group.name,
+      taskCount: memberCount,
+      blockedReason: preview.blockedReason,
+      canDeleteWithTasks: preview.blockedReason == null,
+      onDelete: (choice) async {
+        switch (choice) {
+          case TaskGroupDeleteChoice.keepTasks:
+            result = await c.deleteTaskGroup(
+              group.id,
+              mode: TaskGroupDeleteMode.keepTasks,
+              expectedRevision: _groupEditRevision,
+            );
+            return result!.ok ? null : result!.message;
+          case TaskGroupDeleteChoice.deleteTasks:
+            result = await c.deleteTaskGroup(
+              group.id,
+              mode: TaskGroupDeleteMode.deleteTasks,
+              expectedRevision: _groupEditRevision,
+            );
+            return result!.ok ? null : result!.message;
+          case TaskGroupDeleteChoice.cancel:
+            return null;
+        }
+      },
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case TaskGroupDeleteChoice.cancel:
+        break;
+      case TaskGroupDeleteChoice.keepTasks:
+        _showSnack('已删除大任务「${group.name}」，'
+            '${result?.message ?? '其小任务已移到未分组'}');
+      case TaskGroupDeleteChoice.deleteTasks:
+        _showSnack('已删除大任务「${group.name}」'
+            '${memberCount > 0 ? '及其 $memberCount 个小任务' : ''}');
+    }
   }
 
   /// 可撤销操作的通知（保留原来的撤销有效期/回调，迁移到左下宿主）。
@@ -1695,7 +1903,7 @@ class _AppShellState extends State<AppShell> {
     if (mounted) _rootFocus.requestFocus();
   }
 
-  /// 「应用 → 关于 TaskScheduler」：复用设置窗口的“关于”页和未保存保护。
+  /// 「应用 → 关于并行谱」：复用设置窗口的“关于”页和未保存保护。
   Future<void> _openAbout() => _openSettings(initial: SettingsSection.about);
 
   /// 「应用 → 退出」和标题栏关闭按钮：交给统一关闭流程（保存后真正退出）。
@@ -1884,8 +2092,11 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  /// 任务详情卡里的“执行与实际耗时”区；未启用计时时返回 null（完全隐藏）。
-  Widget? _buildExecutionSection(DisplayTask task) {
+  /// 任务详情卡正文里的“执行与实际耗时”文字区（0.5.2 任务 06）：实际耗时、
+  /// 待校正、剩余建议、有效截止等与步骤共用正文滚动区；未启用计时返回 null。
+  /// 0.5.2 任务 07：实际耗时只保留“实际 … 小时”，去掉基线与偏差；剩余建议去掉
+  /// “（建议值，未自动完成）”；有效截止只保留时间，去掉“（甘特最后一段结束）”。
+  Widget? _buildExecutionStats(DisplayTask task) {
     final timer = c.executionTimer;
     if (timer == null) return null;
     final ref = c.executionRefFor(task.id);
@@ -1895,19 +2106,7 @@ class _AppShellState extends State<AppShell> {
     if (effort == null || !effort.factsKnown) {
       lines.add('实际耗时：$kEffortUnknownLabel（尚未计时或补记）');
     } else {
-      final parts = <String>[
-        '实际 ${formatEffortHours(effort.actualHours)}',
-        if (effort.baselineHours != null)
-          '基线 ${formatEffortHours(effort.baselineHours)}',
-      ];
-      final deviation = effort.deviationHours;
-      if (deviation != null) {
-        final sign = deviation >= 0 ? '+' : '';
-        final pct = effort.deviationPercent;
-        parts.add('偏差 $sign${formatEffortHours(deviation)}'
-            '${pct == null ? '' : '（${formatEffortPercent(pct)}）'}');
-      }
-      lines.add(parts.join(' · '));
+      lines.add('实际 ${formatEffortHours(effort.actualHours)}');
     }
     if (effort != null && effort.totalPending > Duration.zero) {
       lines.add('待校正 ${formatEffortDuration(effort.totalPending)}'
@@ -1916,8 +2115,7 @@ class _AppShellState extends State<AppShell> {
     if (effort != null &&
         !effort.isDone &&
         effort.suggestedRemainingHours != null) {
-      lines.add('剩余建议 ${formatEffortHours(effort.suggestedRemainingHours)}'
-          '（建议值，未自动完成）');
+      lines.add('剩余建议 ${formatEffortHours(effort.suggestedRemainingHours)}');
     }
     final deadlineController = c.executionDeadline;
     final session = deadlineController?.sessionForTask(
@@ -1946,13 +2144,14 @@ class _AppShellState extends State<AppShell> {
         case ExecutionDeadlineStage.scheduled:
           lines.add(effectiveDeadline == null
               ? '当前没有生效截止（仅有日期或尚无排程时不猜时刻）'
-              : '有效截止：${clock(effectiveDeadline)}（甘特最后一段结束）');
+              : '有效截止：${clock(effectiveDeadline)}');
       }
     } else if (effectiveDeadline != null) {
-      lines.add('有效截止：${clock(effectiveDeadline)}（甘特最后一段结束）');
+      lines.add('有效截止：${clock(effectiveDeadline)}');
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
         for (final line in lines)
           Padding(
@@ -1963,17 +2162,25 @@ class _AppShellState extends State<AppShell> {
                     height: 1.4,
                     color: TsColors.textSecondary)),
           ),
-        const SizedBox(height: 4),
-        ExecutionActions(
-          controller: timer,
-          taskRef: ref,
-          deadline: deadlineController,
-          done: task.status == 'done',
-          onToggleCompletion: () async {
-            await c.toggleCompletion(task.id);
-          },
-        ),
       ],
+    );
+  }
+
+  /// 任务详情卡固定底栏里的执行操作按钮（开始/暂停/继续/结束/延长、完成、
+  /// 手工补记等）；未启用计时返回 null。
+  Widget? _buildExecutionActions(DisplayTask task) {
+    final timer = c.executionTimer;
+    if (timer == null) return null;
+    final ref = c.executionRefFor(task.id);
+    if (ref == null) return null;
+    return ExecutionActions(
+      controller: timer,
+      taskRef: ref,
+      deadline: c.executionDeadline,
+      done: task.status == 'done',
+      onToggleCompletion: () async {
+        await c.toggleCompletion(task.id);
+      },
     );
   }
 
@@ -2692,7 +2899,7 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _exportAllHistory() async {
     final controller = TextEditingController(
-      text: '${_defaultDir()}\\TaskScheduler-全部会话历史.md',
+      text: '${_defaultDir()}\\$kAppName-全部会话历史.md',
     );
     final path = await showDialog<String>(
       context: context,
@@ -2825,18 +3032,28 @@ class _ChartHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 07：标题与统计跟随当前视图。外层只切换“依赖图 / 甘特图”，甘特图内部的
+    // “日历排程 / 相对工时”由甘特自己的工具带切换，不在这里重复。
+    final gantt = mode == ChartMode.gantt;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 10, 0),
       child: Row(
         children: [
-          const Text('依赖视图',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          Text(
+            gantt ? '甘特视图' : '依赖视图',
+            key: const Key('chart-header-title'),
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
           const SizedBox(width: 10),
           // 计数是“可以截断”的说明文字：窄窗口 / 1.5 倍字号下必须让位给右侧的视图
           // 切换器，而不是把整行撑出横向溢出（0.2.1 在 960–1040 就是这样溢出的）。
           Expanded(
             child: Text(
-              '${snapshot.tasks.length} 个任务 · ${snapshot.order.length} 个进入建议顺序',
+              gantt
+                  ? _ganttStats(snapshot)
+                  : '${snapshot.tasks.length} 个任务 · '
+                      '${snapshot.order.length} 个进入建议顺序',
+              key: const Key('chart-header-stats'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11.5, color: TsColors.textFaint),
@@ -2858,6 +3075,17 @@ class _ChartHeader extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// 甘特视图的辅助统计：已排 / 未排 / 已完成，均来自同一 DisplaySnapshot。
+  String _ganttStats(DisplaySnapshot snapshot) {
+    final scheduled = snapshot.tasks
+        .where((task) => task.scheduleState == ScheduleState.scheduled)
+        .length;
+    final completed = snapshot.completedTasks.length;
+    final unscheduled = snapshot.unscheduledTasks.length;
+    return '${snapshot.tasks.length} 个任务 · 已排 $scheduled · 未排 $unscheduled'
+        '${completed == 0 ? '' : ' · 已完成 $completed'}';
   }
 }
 

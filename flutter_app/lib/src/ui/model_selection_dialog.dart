@@ -7,6 +7,7 @@
 import 'package:flutter/material.dart';
 
 import '../model/settings.dart';
+import './widgets/bezier_menu.dart';
 import './widgets/bezier_ui.dart';
 import 'theme.dart';
 
@@ -142,19 +143,23 @@ class _ModelSelectionDialogState extends State<_ModelSelectionDialog> {
               Text('还没有模型连接。请到 设置 → 模型 添加连接并选择模型。',
                   style: TextStyle(fontSize: 12, color: TsColors.pending))
             else ...[
-              DropdownButtonFormField<String>(
-                initialValue: _profile?.id,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '连接'),
-                items: [
+              // 0.5.2 任务 02：连接下拉改用共享菜单表单控件。
+              BezierMenuFormField<String>(
+                fieldKey: const Key('model-selection-profile'),
+                label: '连接',
+                valueLabel: _profile == null
+                    ? '选择连接'
+                    : '${_profile!.name}（修订 ${_profile!.revision}）',
+                menuWidth: 320,
+                items: <BezierMenuItem<String>>[
                   for (final p in widget.profiles)
-                    DropdownMenuItem(
+                    BezierMenuItem(
                       value: p.id,
-                      child: Text('${p.name}（修订 ${p.revision}）',
-                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                      label: '${p.name}（修订 ${p.revision}）',
+                      selected: p.id == _profile?.id,
                     ),
                 ],
-                onChanged: (id) {
+                onSelected: (id) {
                   setState(() {
                     _profile =
                         widget.profiles.where((p) => p.id == id).firstOrNull;
