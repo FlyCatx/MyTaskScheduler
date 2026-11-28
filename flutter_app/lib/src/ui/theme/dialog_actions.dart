@@ -1,6 +1,6 @@
 // 统一对话框动作区：主 / 次 / 危险 / 轻量按钮的唯一定义处（0.5.0 任务 02）。
 //
-// 目的：本轮新增的冲突弹窗、OCR 帮助、回顾导出等对话框不再各自拼
+// 目的：冲突弹窗、OCR 帮助、回顾导出等对话框不再各自拼
 // TextButton + FilledButton + 手写间距，而是用同一套角色映射：
 //
 //   * [TsDialogActionRole.primary]   —— 实心蓝按钮（TsButtons.solid）；对话框的主操作；
@@ -70,10 +70,15 @@ class TsDialogActions extends StatelessWidget {
       for (final action in actions)
         if (action.role == TsDialogActionRole.leading) _button(action),
     ];
+    final hasLeading = leading.isNotEmpty;
     final row = Row(
+      // 确认操作组永远靠右；只有带左侧独立功能（如执行回顾“导出 CSV”）时才用
+      // Spacer 把二者分开。不用任何偏移量模拟右对齐。
+      mainAxisAlignment:
+          hasLeading ? MainAxisAlignment.start : MainAxisAlignment.end,
       children: [
         ...leading,
-        if (leading.isNotEmpty && rows.isNotEmpty) const Spacer(),
+        if (hasLeading && rows.isNotEmpty) const Spacer(),
         ..._withGaps(rows),
       ],
     );

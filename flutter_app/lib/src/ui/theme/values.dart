@@ -253,7 +253,7 @@ class TsWindowShape {
 
   /// 外轮廓圆角半径（逻辑像素）。
   ///
-  /// 第二轮（0.2.2）从 12 提升到 18：更大的弧线让原生二值 Region 的台阶在视觉上更细。
+  /// 圆角从 12 提升到 18：更大的弧线让原生二值 Region 的台阶在视觉上更细。
   /// 最大化 / 系统 Snap 时实际半径由真实窗口状态决定为 0（直角），见 `DesktopWindow.shape`。
   static const double radius = 18;
 
@@ -339,4 +339,43 @@ class TsSizes {
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
     return base * scale;
   }
+}
+
+/// 同一筛选工具行内搜索框与下拉选择框共用的实际控件规格（0.5.1 任务 06）。
+///
+/// 宽、高、边框、圆角、内边距、字体基线与图标尺寸只从这一处取，避免各页面再写死
+/// 168/132/176 这类数字：
+///   * 宽窗时同一行的控件用 [basisWidth] 同宽同高；
+///   * 窄窗由外层 `Wrap` 整组换行，单个控件尺寸保持一致；
+///   * 高字号时 [heightFor] 与菜单行一起放大，搜索框与选择框仍保持同高。
+class TsFilterControls {
+  TsFilterControls._();
+
+  /// 同一工具行内控件的基准宽度（宽窗同宽）。
+  static const double basisWidth = 168;
+
+  /// 窄窗收缩下限；低于该值时由外层换行而不是继续压缩文字。
+  static const double minWidth = 120;
+
+  /// 基准高度（文字 100% 时）；实际高度用 [heightFor]。
+  static const double height = 30;
+
+  /// 与普通按钮一致的圆角。
+  static const double radius = 9;
+
+  /// 文本/内容左右内边距。
+  static const double paddingH = 10;
+
+  /// 与菜单选中项、表单一行的字号基线一致。
+  static const double fontSize = 12;
+
+  /// 搜索/下拉图标尺寸；两个控件共用，避免图标撑出高低差。
+  static const double iconSize = 15;
+
+  /// 同一组筛选控件之间的间距。
+  static const double gap = 8;
+
+  /// 当前文字缩放下的控件实际高度（搜索框与选择框必须都调用它）。
+  static double heightFor(BuildContext context) =>
+      TsSizes.textScaleAwareHeight(context, height);
 }
