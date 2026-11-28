@@ -184,7 +184,7 @@ static void txt_header(const TsPlan *plan, const TsScheduleResult *sched,
     char now[32];
     ts_clock_wall_iso(now, sizeof(now));
 
-    ts_buf_puts(b, "TaskScheduler 任务分析结果\n");
+    ts_buf_puts(b, "并行谱 任务分析结果\n");
     ts_buf_puts(b, "================================================================\n");
     ts_buf_printf(b, "导出时间：%s\n", now);
     if (sched != NULL && sched->sorted_at[0] != '\0') {
@@ -533,4 +533,3 @@ TsExportFormat ts_export_format_from_path(const char *path)
     }
     return TS_EXPORT_TXT;
 }
-

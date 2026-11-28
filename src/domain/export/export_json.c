@@ -217,7 +217,7 @@ static int build_json(const TsPlan *plan, const TsScheduleResult *sched,
     cJSON_AddStringToObject(root, "exported_at", now);
     cJSON_AddStringToObject(root, "sorted_at",
                             (sched != NULL && sched->sorted_at[0] != '\0') ? sched->sorted_at : now);
-    cJSON_AddStringToObject(root, "producer", "TaskScheduler (C, Win32)");
+    cJSON_AddStringToObject(root, "producer", "并行谱 (C, Win32)");
     {
         cJSON *co = json_config(cfg);
         if (co == NULL) co = cJSON_CreateObject();
@@ -527,4 +527,3 @@ int ts_export_plan_usage(TsExportFormat format, const TsPlan *plan,
     /* TXT 导出暂不含 token 用量：用量是诊断信息，JSON 侧已完整记录 */
     return ts_export_txt(plan, sched, status, cfg, path, err, err_sz);
 }
-
