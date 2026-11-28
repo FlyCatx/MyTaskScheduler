@@ -759,28 +759,37 @@ class _EffortReviewDialogState extends State<EffortReviewDialog> {
   Widget _taskTile(
       BuildContext context, EffortReviewReport report, TaskEffort task) {
     final records = report.recordsFor(task.taskId);
+    // 0.5.1 任务 09：折叠行只留“任务 / 范围投入 / 实际 / 待处理问题”；
+    // 基线、偏差、建议剩余、计划偏差移入展开详情（不再把所有指标塞进副标题）。
     // 四种状态按数据区分，不用一句“未知 ≠ 0”概括：
-    //   * 从未记录：factsKnown == false → “暂无执行记录 / 实际 —”；
-    //   * 范围外有记录：实际已知、范围投入 0 分钟；
+    //   * 从未记录：factsKnown == false → “暂无执行记录｜实际 —”；
+    //   * 范围外有记录：实际已知、范围投入 0 分钟（记录在范围外）；
     //   * 已确认零投入：实际 0 分钟（仍显示真实的 0）；
-    //   * 待校正：标题旁保留醒目标记，展开区仍列待校正时长。
-    final rangeLabel = task.factsKnown
-        ? '范围投入 ${formatEffortDuration(task.rangeConfirmed)}'
-        : _noRecordLabel;
-    final plannedDeviation =
-        task.plannedStartUtc == null && task.plannedEndUtc == null
-            ? ''
-            : '｜计划偏差 开始 ${formatEffortHours(task.startDeviationHours)}'
-                ' / 结束 ${formatEffortHours(task.endDeviationHours)}';
+    //   * 待校正：折叠行保留醒目的待校正时长，展开区列出明细。
+    final noFacts = !task.factsKnown;
+    final rangeLabel = noFacts
+        ? _noRecordLabel
+        : (task.totalConfirmed == Duration.zero
+            ? '范围投入 0 分钟（已确认零投入）'
+            : (task.rangeConfirmed == Duration.zero
+                ? '范围投入 0 分钟（记录在范围外）'
+                : '范围投入 ${formatEffortDuration(task.rangeConfirmed)}'));
     final pendingLabel = task.totalPending > Duration.zero
         ? '｜待校正 ${formatEffortDuration(task.totalPending)}'
         : '';
-    final subtitleText = '$rangeLabel｜实际 ${_formatActualHours(task.actualHours)}｜'
-        '基线 ${formatEffortHours(task.baselineHours)}｜'
-        '偏差 ${formatEffortHours(task.deviationHours)}'
-        '${task.deviationPercent == null ? '' : '（${formatEffortPercent(task.deviationPercent)}）'}｜'
-        '建议剩余 ${formatEffortHours(task.suggestedRemainingHours)}'
-        '$plannedDeviation$pendingLabel';
+    final summaryText =
+        '$rangeLabel｜实际 ${_formatActualHours(task.actualHours)}$pendingLabel';
+    final plannedDeviation =
+        task.plannedStartUtc == null && task.plannedEndUtc == null
+            ? null
+            : '计划偏差 开始 ${formatEffortHours(task.startDeviationHours)}'
+                ' / 结束 ${formatEffortHours(task.endDeviationHours)}';
+    final metricsText = <String>[
+      '基线 ${formatEffortHours(task.baselineHours)}',
+      '偏差 ${formatEffortHours(task.deviationHours)}'
+          '${task.deviationPercent == null ? '' : '（${formatEffortPercent(task.deviationPercent)}）'}',
+      '建议剩余 ${formatEffortHours(task.suggestedRemainingHours)}',
+    ].join('｜');
     return ExpansionTile(
           key: Key('effort-review-task-${task.taskId}'),
           tilePadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -821,10 +830,35 @@ class _EffortReviewDialogState extends State<EffortReviewDialog> {
             ],
           ),
           subtitle: Text(
-            subtitleText,
+            summaryText,
+            key: Key('effort-review-summary-${task.taskId}'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 10.5, color: TsColors.textSecondary),
           ),
           children: <Widget>[
+            Padding(
+              key: Key('effort-review-metrics-${task.taskId}'),
+              padding: const EdgeInsets.only(top: 2, bottom: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    metricsText,
+                    key: Key('effort-review-metrics-line-${task.taskId}'),
+                    style: TextStyle(
+                        fontSize: 10.5, color: TsColors.textSecondary),
+                  ),
+                  if (plannedDeviation != null)
+                    Text(
+                      plannedDeviation,
+                      key: Key('effort-review-plan-deviation-${task.taskId}'),
+                      style: TextStyle(
+                          fontSize: 10.5, color: TsColors.textSecondary),
+                    ),
+                ],
+              ),
+            ),
             if (records.isEmpty)
               Padding(
                 key: Key('effort-review-no-record-${task.taskId}'),
