@@ -188,7 +188,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // The three-pane layout (history / task list / chart) needs a wide window.
   // This is the *logical* size; win32_window scales it by the monitor DPI.
   Win32Window::Size size(1440, 900);
-  if (!window.Create(L"TaskScheduler", origin, size)) {
+  if (!window.Create(L"并行谱", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

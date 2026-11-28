@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.taskscheduler" "\0"
-            VALUE "FileDescription", "TaskScheduler" "\0"
+            VALUE "FileDescription", "并行谱" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "taskscheduler" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.taskscheduler. All rights reserved." "\0"
             VALUE "OriginalFilename", "taskscheduler.exe" "\0"
-            VALUE "ProductName", "TaskScheduler" "\0"
+            VALUE "ProductName", "并行谱" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
@@ -119,4 +119,3 @@ END
 
 /////////////////////////////////////////////////////////////////////////////
 #endif    // not APSTUDIO_INVOKED
-
