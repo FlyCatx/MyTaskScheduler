@@ -185,11 +185,27 @@ class AppNotices extends ChangeNotifier {
   /// 宿主距离窗口底边的距离（由 AppShell 实测底部输入带高度后写入）。
   double _bottomInset = 96;
 
+  /// 最左会话栏的实际宽度（由 AppShell 实测后写入；null = 未接入/独立宿主）。
+  /// 0.5.2 任务 07：应用内通知只在最左会话栏内绘制，宽度 = 会话栏宽度 - 两侧内边距，
+  /// 右边界不越过会话栏；会话栏收起变窄到放不下可读文字时不再绘制跨栏浮层。
+  double? _leftColumnWidth;
+
+  /// 会话栏宽度低于该值时视为“收起/无法展示文字”，不绘制通知浮层。
+  static const double minLeftColumnWidthForNotices = 160;
+
   List<AppNotice> get notices => List<AppNotice>.unmodifiable(_items);
 
   bool get isEmpty => _items.isEmpty;
 
   double get bottomInset => _bottomInset;
+
+  double? get leftColumnWidth => _leftColumnWidth;
+
+  /// 当前是否应当绘制通知浮层：没有会话栏锚点时沿用旧行为；
+  /// 有锚点但会话栏太窄（收起）时返回 false，通知留在队列里，展开后继续显示。
+  bool get canDrawInLeftColumn =>
+      _leftColumnWidth == null ||
+      _leftColumnWidth! >= minLeftColumnWidthForNotices;
 
   /// 同一条消息是否已经在展示（用于消除“状态条 + 临时通知”双回执）。
   bool isShowingMessage(String message) {
@@ -210,6 +226,15 @@ class AppNotices extends ChangeNotifier {
     final next = value.clamp(0.0, 4000.0).toDouble();
     if ((next - _bottomInset).abs() < 0.5) return;
     _bottomInset = next;
+    notifyListeners();
+  }
+
+  /// 写入最左会话栏的实际宽度；null = 没有会话栏锚点（独立宿主/测试），沿用旧布局。
+  void setLeftColumnWidth(double? value) {
+    if (value != null && !value.isFinite) return;
+    final next = value?.clamp(0.0, 4000.0).toDouble();
+    if (next == _leftColumnWidth) return;
+    _leftColumnWidth = next;
     notifyListeners();
   }
 
@@ -347,6 +372,7 @@ class AppNotices extends ChangeNotifier {
     clear();
     _nextId = 0;
     _bottomInset = 96;
+    _leftColumnWidth = null;
   }
 
   /// 测试专用别名（与 [reset] 等价，语义更明确）。
@@ -358,6 +384,7 @@ class AppNotices extends ChangeNotifier {
     _items.clear();
     _nextId = 0;
     _bottomInset = 96;
+    _leftColumnWidth = null;
   }
 
   void _armTimers(AppNotice notice) {
@@ -484,7 +511,10 @@ class _AppNoticeHostState extends State<AppNoticeHost> {
       fit: StackFit.expand,
       children: <Widget>[
         widget.child,
-        if (notices.isNotEmpty) _buildOverlay(context, notices),
+        // 会话栏收起、宽度已放不下可读文字时不绘制跨栏浮层（通知留在队列，
+        // 展开会话栏后继续显示；沿用既有的收起态无浮层行为）。
+        if (notices.isNotEmpty && _controller.canDrawInLeftColumn)
+          _buildOverlay(context, notices),
       ],
     );
   }
@@ -494,16 +524,23 @@ class _AppNoticeHostState extends State<AppNoticeHost> {
     final margin = widget.margin;
     final availableHeight =
         math.max(120.0, media.size.height - _controller.bottomInset - margin - 48);
+    // 0.5.2 任务 07：有会话栏锚点时，通知宽度 = 会话栏宽度 - 两侧内边距，
+    // 右边界始终在会话栏内；没有锚点（独立宿主/组件测试）沿用旧的最大宽度。
+    final columnWidth = _controller.leftColumnWidth;
+    final cardMaxWidth = columnWidth == null
+        ? math.min(widget.maxCardWidth, media.size.width - margin * 2)
+        : math.max(120.0, columnWidth - margin * 2);
     Widget content = Positioned(
       left: margin,
-      right: margin,
+      right: columnWidth == null ? margin : null,
+      width: columnWidth == null ? null : cardMaxWidth,
       bottom: _controller.bottomInset,
       // 不画底色：卡片之外必须透出真实界面/模态遮罩。
       child: Align(
         alignment: Alignment.bottomLeft,
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: math.min(widget.maxCardWidth, media.size.width - margin * 2),
+            maxWidth: cardMaxWidth,
             maxHeight: availableHeight,
           ),
           child: LayoutBuilder(builder: (context, constraints) {

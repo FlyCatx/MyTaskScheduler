@@ -36,6 +36,10 @@ class BezierMenuItem<T> {
   final String label;
   final IconData? icon;
 
+  /// 可选 key：放在行内容上，便于迁移自 `PopupMenuItem(key: ...)` 的入口在测试与
+  /// 定位中继续使用同一 key（菜单行本身还持有滚动定位用的 GlobalKey）。
+  final Key? key;
+
   /// When false the row is drawn muted and cannot be picked (still visible, so the user
   /// can see the action exists but is unavailable).
   final bool enabled;
@@ -63,12 +67,15 @@ class BezierMenuItem<T> {
     this.dividerBefore = false,
     this.shortcut,
     this.selected = false,
+    this.key,
   });
 }
 
 const double _kMenuRowHeight = 40;
-const double _kMenuPaddingV = 6;
 const double _kMenuWidth = 220;
+
+/// 外框描边占用的内边（逻辑像素）。行灰底铺到描边内侧，不再额外留白。
+const double _kMenuInset = 1;
 
 /// The tallest a popup may grow before it starts scrolling. The real cap is
 /// min(this, viewport height - 16), so a short window shrinks the menu instead of
@@ -110,9 +117,8 @@ Future<T?> showBezierMenu<T>({
   final scale = MediaQuery.textScalerOf(context).scale(1);
   final rowHeight = _kMenuRowHeight * (scale > 1.3 ? 1.3 : scale);
   final dividers = items.where((i) => i.dividerBefore).length;
-  final contentHeight = items.length * rowHeight +
-      _kMenuPaddingV * 2 +
-      dividers;
+  // 1px 外框内边 + 行高 + 分隔线；行灰底将铺满到外框内侧（不再有上下内边距）。
+  final contentHeight = items.length * rowHeight + _kMenuInset * 2 + dividers;
   // Never taller than the visible area: with a small window the menu scrolls rather
   // than being clamped at a negative/zero top.
   final limit =
@@ -324,7 +330,9 @@ class _BezierMenuPanelState<T> extends State<_BezierMenuPanel<T>> {
         key: _rowKeys[i],
         item: item,
         height: widget.rowHeight,
-        keyboardHighlighted: _highlight == i,
+        active: _highlight == i,
+        isFirst: i == 0,
+        isLast: i == widget.items.length - 1,
         onHover: () => setState(() => _highlight = i),
         onSelected: () => widget.onSelected(item.value),
       ));
@@ -341,17 +349,22 @@ class _BezierMenuPanelState<T> extends State<_BezierMenuPanel<T>> {
         shape: const BezierRoundedRectangleBorder(radius: 12),
         clipBehavior: Clip.antiAlias,
         child: Container(
+          // 外壳负责统一外圆角并裁剪；1px 描边由 decoration 自身占位，行灰底正好
+          // 铺到描边内侧（不再额外加内边距，避免四周出现白圈）。
           decoration: bezierDecoration(
             radius: 12,
             border: Border.all(color: TsColors.border),
           ),
-          padding: const EdgeInsets.symmetric(vertical: _kMenuPaddingV),
-          child: SingleChildScrollView(
-            controller: _scroll,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: rows,
+          child: ClipRRect(
+            // 与外框同心：12 - 1px 描边 = 11。
+            borderRadius: BorderRadius.circular(11),
+            child: SingleChildScrollView(
+              controller: _scroll,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: rows,
+              ),
             ),
           ),
         ),
@@ -360,10 +373,17 @@ class _BezierMenuPanelState<T> extends State<_BezierMenuPanel<T>> {
   }
 }
 
-class _BezierMenuRow<T> extends StatefulWidget {
+/// 菜单行：灰底/命中区都铺满整行，文字与图标留白放在行内。
+///
+/// 强调状态只有一种「活动行」：打开时默认为当前选中行（无选中则第一项可用项），
+/// 鼠标移入或键盘导航都只移动这一行灰底；已选值只用对勾标识。第一行跟随菜单上方
+/// 两角、最后一行跟随下方两角、中间行端部方正；单行菜单四角贴合外壳。
+class _BezierMenuRow<T> extends StatelessWidget {
   final BezierMenuItem<T> item;
   final double height;
-  final bool keyboardHighlighted;
+  final bool active;
+  final bool isFirst;
+  final bool isLast;
   final VoidCallback onHover;
   final VoidCallback onSelected;
 
@@ -371,43 +391,37 @@ class _BezierMenuRow<T> extends StatefulWidget {
     super.key,
     required this.item,
     required this.height,
-    required this.keyboardHighlighted,
+    required this.active,
+    required this.isFirst,
+    required this.isLast,
     required this.onHover,
     required this.onSelected,
   });
 
-  @override
-  State<_BezierMenuRow<T>> createState() => _BezierMenuRowState<T>();
-}
-
-class _BezierMenuRowState<T> extends State<_BezierMenuRow<T>> {
-  bool _hover = false;
+  BorderRadius _rowRadius() {
+    const radius = Radius.circular(11);
+    return BorderRadius.vertical(
+      top: isFirst ? radius : Radius.zero,
+      bottom: isLast ? radius : Radius.zero,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
     final color = !item.enabled
         ? TsColors.textFaint
-        : (item.danger
-            ? TsColors.blocked
-            : (item.selected ? TsColors.accent : TsColors.textPrimary));
-    // Keyboard highlight is a clear focus ring; hover is the quieter surface tint. Both
-    // use theme values only — no per-page colour.
-    final decoration = !item.enabled
-        ? null
-        : (widget.keyboardHighlighted
-            ? bezierDecoration(
-                color: TsColors.accentSoft,
-                radius: 8,
-                border: Border.all(color: TsColors.accent, width: 1.2),
-              )
-            : (_hover
-                ? bezierDecoration(color: TsColors.surfaceAlt, radius: 8)
-                : null));
+        : (item.danger ? TsColors.blocked : TsColors.textPrimary);
     final content = Container(
-      height: widget.height,
+      key: item.key,
+      height: height,
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: decoration,
+      decoration: item.enabled && active
+          ? BoxDecoration(
+              // 中性灰活动行，铺满行内边界；四角按首/中/尾与外壳圆角对应。
+              color: TsColors.surfaceAlt,
+              borderRadius: _rowRadius(),
+            )
+          : null,
       child: Row(
         children: [
           if (item.icon != null) ...[
@@ -430,6 +444,7 @@ class _BezierMenuRowState<T> extends State<_BezierMenuRow<T>> {
           ),
           if (item.selected) ...[
             const SizedBox(width: 8),
+            // 持久选择值只用对勾标识，不改变整行底色也不加蓝边。
             Icon(Icons.check, size: 16, color: TsColors.accent),
           ],
           if (item.shortcut != null)
@@ -455,14 +470,11 @@ class _BezierMenuRowState<T> extends State<_BezierMenuRow<T>> {
     }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) {
-        setState(() => _hover = true);
-        widget.onHover();
-      },
-      onExit: (_) => setState(() => _hover = false),
+      // 悬停只移动灰底，不改变已选值；点击/Enter 才确认。
+      onEnter: (_) => onHover(),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.onSelected,
+        onTap: onSelected,
         child: content,
       ),
     );
@@ -567,6 +579,7 @@ class _BezierMenuTriggerState<T> extends State<BezierMenuTrigger<T>> {
       items: <BezierMenuItem<_MenuChoice<T>>>[
         for (final item in widget.items)
           BezierMenuItem<_MenuChoice<T>>(
+            key: item.key,
             value: _MenuChoice<T>(item.value),
             label: item.label,
             icon: item.icon,
@@ -627,10 +640,15 @@ class _BezierMenuTriggerState<T> extends State<BezierMenuTrigger<T>> {
 
 /// The standard “select” trigger used where a bare `DropdownButton` used to be.
 ///
-/// It shows the current value plus a chevron and uses the same default / hover / focus /
-/// open / disabled states as [TsButtons.outline]: surface fill, hairline border, primary
-/// text; hover and keyboard focus darken the border; an open menu keeps the accent border
-/// and soft accent fill; a disabled trigger is muted and inert.
+/// It shows the current value plus a chevron and shares its actual control metrics with
+/// [TsFilterSearchField] ([TsFilterControls]): same width basis, height, radius, padding,
+/// font baseline and icon size, so search + category + link controls on one toolbar line
+/// line up exactly. States:
+///   * default — surface fill, hairline border;
+///   * hover   — neutral shallow fill + stronger border (no blue);
+///   * keyboard focus — accent border, keeping the surface fill;
+///   * open    — accent border + soft accent fill (the menu is the current layer);
+///   * disabled — muted text on the neutral disabled fill.
 class BezierMenuSelect<T> extends StatelessWidget {
   /// Text of the current value (already formatted by the caller, e.g. “全部会话”).
   final String label;
@@ -647,8 +665,14 @@ class BezierMenuSelect<T> extends StatelessWidget {
   final FocusNode? focusNode;
   final IconData? icon;
 
-  /// Compact variant for dense toolbar rows (28 px instead of 30 px).
+  /// Compact variant for dense non-toolbar rows (28 px base instead of 30 px).
   final bool dense;
+
+  /// 表单里的选择框可覆盖高度/圆角/字号/内边距，以贴合同表单的输入框。
+  final double? height;
+  final double? radius;
+  final double? fontSize;
+  final double? paddingH;
 
   const BezierMenuSelect({
     super.key,
@@ -656,7 +680,7 @@ class BezierMenuSelect<T> extends StatelessWidget {
     required this.items,
     required this.onSelected,
     this.width,
-    this.minWidth = 120,
+    this.minWidth = TsFilterControls.minWidth,
     this.maxWidth = 280,
     this.menuWidth = 280,
     this.enabled = true,
@@ -664,11 +688,19 @@ class BezierMenuSelect<T> extends StatelessWidget {
     this.focusNode,
     this.icon,
     this.dense = false,
+    this.height,
+    this.radius,
+    this.fontSize,
+    this.paddingH,
   });
 
   @override
   Widget build(BuildContext context) {
-    final height = dense ? 28.0 : 30.0;
+    // 与搜索框共用同一高度函数：文字放大时一起变高，同一行不会出现高低差。
+    // 这里只缩放一次：dense/表单覆盖值是基准高度，再统一套用文字缩放。
+    final baseHeight = height ?? (dense ? 28.0 : TsFilterControls.height);
+    final resolvedHeight =
+        TsSizes.textScaleAwareHeight(context, baseHeight);
     return BezierMenuTrigger<T>(
       items: items,
       onSelected: onSelected,
@@ -682,12 +714,72 @@ class BezierMenuSelect<T> extends StatelessWidget {
         open: open,
         focused: focused,
         enabled: enabled,
-        height: height,
+        height: resolvedHeight,
         width: width,
         minWidth: minWidth,
         maxWidth: maxWidth,
+        radius: radius ?? TsFilterControls.radius,
+        fontSize: fontSize ?? TsFilterControls.fontSize,
+        paddingH: paddingH ?? TsFilterControls.paddingH,
       ),
     );
+  }
+}
+
+/// 表单里的下拉：标签在上、触发器占满一整行，展开仍是共享菜单（灰底活动行、
+/// 选中对勾），用于替换表单中绕过共享组件的 `DropdownButtonFormField`。
+class BezierMenuFormField<T> extends StatelessWidget {
+  final Key? fieldKey;
+  final String label;
+  final String valueLabel;
+  final List<BezierMenuItem<T>> items;
+  final ValueChanged<T> onSelected;
+  final bool enabled;
+  final double menuWidth;
+
+  const BezierMenuFormField({
+    super.key,
+    this.fieldKey,
+    required this.label,
+    required this.valueLabel,
+    required this.items,
+    required this.onSelected,
+    this.enabled = true,
+    this.menuWidth = 280,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final width =
+          constraints.maxWidth.isFinite ? constraints.maxWidth : null;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11.5, color: TsColors.textSecondary),
+          ),
+          const SizedBox(height: 3),
+          BezierMenuSelect<T>(
+            key: fieldKey,
+            label: valueLabel,
+            width: width,
+            height: 38,
+            radius: 12,
+            fontSize: 12.5,
+            paddingH: 12,
+            menuWidth: menuWidth,
+            enabled: enabled,
+            items: items,
+            onSelected: onSelected,
+          ),
+        ],
+      );
+    });
   }
 }
 
@@ -703,6 +795,9 @@ class _SelectVisual extends StatefulWidget {
   final double? width;
   final double minWidth;
   final double maxWidth;
+  final double radius;
+  final double fontSize;
+  final double paddingH;
 
   const _SelectVisual({
     required this.label,
@@ -712,6 +807,9 @@ class _SelectVisual extends StatefulWidget {
     required this.height,
     required this.minWidth,
     required this.maxWidth,
+    required this.radius,
+    required this.fontSize,
+    required this.paddingH,
     this.icon,
     this.width,
   });
@@ -730,11 +828,13 @@ class _SelectVisualState extends State<_SelectVisual> {
     final textColor = enabled ? TsColors.textPrimary : TsColors.onButtonDisabled;
     final chevronColor =
         enabled ? TsColors.textFaint : TsColors.onButtonDisabled;
+    // 普通选中靠文字与软底表达；蓝边只用于“打开”与“键盘焦点”，鼠标悬停用中性
+    // 浅底 + 较强描边，二者在深浅主题与高字号下都能区分。
     final borderColor = !enabled
         ? TsColors.border
-        : (open
+        : (open || widget.focused
             ? TsColors.accent
-            : (widget.focused || _hover ? TsColors.borderStrong : TsColors.border));
+            : (_hover ? TsColors.borderStrong : TsColors.border));
     final fill = !enabled
         ? TsColors.surfaceAlt
         : (open
@@ -742,17 +842,20 @@ class _SelectVisualState extends State<_SelectVisual> {
             : (_hover ? TsColors.surfaceAlt : TsColors.surface));
     final body = Container(
       height: widget.height,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: EdgeInsets.symmetric(horizontal: widget.paddingH),
       decoration: bezierDecoration(
         color: fill,
-        radius: 9,
-        border: Border.all(color: borderColor, width: open ? 1.2 : 1),
+        radius: widget.radius,
+        border: Border.all(
+          color: borderColor,
+          width: (open || widget.focused) ? 1.2 : 1,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (widget.icon != null) ...[
-            Icon(widget.icon, size: 14, color: chevronColor),
+            Icon(widget.icon, size: TsFilterControls.iconSize, color: chevronColor),
             const SizedBox(width: 6),
           ],
           Flexible(
@@ -760,11 +863,14 @@ class _SelectVisualState extends State<_SelectVisual> {
               widget.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: textColor),
+              style: TextStyle(
+                fontSize: widget.fontSize,
+                color: textColor,
+              ),
             ),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.expand_more, size: 16, color: chevronColor),
+          Icon(Icons.expand_more, size: TsFilterControls.iconSize, color: chevronColor),
         ],
       ),
     );
