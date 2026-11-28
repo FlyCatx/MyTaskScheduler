@@ -78,6 +78,11 @@ void ts_plan_free(TsPlan *p)
     free_str_array(p->assumptions, p->assumptions_count);
     free_str_array(p->questions, p->questions_count);
     free_str_array(p->suggested_order, p->suggested_order_count);
+    for (i = 0; i < p->group_count; i++) {
+        ts_free(p->groups[i].id);
+        ts_free(p->groups[i].name);
+        free_str_array(p->groups[i].task_ids, p->groups[i].task_id_count);
+    }
+    ts_free(p->groups);
     memset(p, 0, sizeof(*p));
 }
-

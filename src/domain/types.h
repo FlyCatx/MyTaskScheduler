@@ -79,6 +79,19 @@ typedef struct TsTask {
     TsActualStatus actual_status; /* 用户维护的实际完成状态 */
 } TsTask;
 
+/*
+ * 模型提议的任务组候选（0.5.1 分组协议）。
+ *
+ * 只在**本次响应内**有效：id 与 task_ids 都是候选引用，写入正式计划前由提交门
+ * 映射为稳定组 ID / 稳定任务 ID。组不是可执行任务，不进入 tasks、不参与依赖。
+ */
+typedef struct TsTaskGroupCandidate {
+    char *id;              /* owned，非空；本次响应内唯一 */
+    char *name;            /* owned，非空；来自项目内容的大任务名 */
+    char **task_ids;       /* owned 数组，元素为 owned 字符串（tasks[].id） */
+    size_t task_id_count;
+} TsTaskGroupCandidate;
+
 typedef struct TsPlan {
     int schema_major;          /* schema_version "major.minor" 的 major */
     int schema_minor;
@@ -97,6 +110,12 @@ typedef struct TsPlan {
     size_t questions_count;
     char **suggested_order;    /* 模型给出的参考顺序（可忽略），owned */
     size_t suggested_order_count;
+    /*
+     * 0.5.1 分组协议：模型提议的任务组候选。
+     * 无分组旧响应 = group_count 0（全部未分组，任务/依赖语义不变）。
+     */
+    TsTaskGroupCandidate *groups; /* owned 数组 */
+    size_t group_count;
 } TsPlan;
 
 /* 生命周期：init 置零，free 释放所有嵌套内存；均为 NULL 安全。 */
@@ -110,4 +129,3 @@ void ts_plan_free(TsPlan *p);
 #endif
 
 #endif /* TS_TYPES_H */
-
