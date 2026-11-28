@@ -103,13 +103,13 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     if (opt.config[0] != L'\0') {
         wcsncpy_s(cfg_path_w, _countof(cfg_path_w), opt.config, _TRUNCATE);
     } else if (!BuildDefaultConfigPath(cfg_path_w, _countof(cfg_path_w))) {
-        ShowFatal(L"TaskScheduler", L"无法确定配置文件路径。");
+        ShowFatal(L"并行谱", L"无法确定配置文件路径。");
         return 1;
     }
 
     cfg_path_u8 = ts_wide_to_utf8(cfg_path_w, wcslen(cfg_path_w));
     if (cfg_path_u8 == NULL) {
-        ShowFatal(L"TaskScheduler", L"配置文件路径转换失败。");
+        ShowFatal(L"并行谱", L"配置文件路径转换失败。");
         return 1;
     }
 
@@ -123,7 +123,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
                  "如需离线演示，可在配置中设置 \"mock_mode\": true，或启动时加 --mock 参数。",
                  err, cfg_path_u8);
         m = ts_utf8_to_wide(msg, strlen(msg), NULL);
-        ShowFatal(L"TaskScheduler 配置错误", (m != NULL) ? m : L"配置加载失败。");
+        ShowFatal(L"并行谱 配置错误", (m != NULL) ? m : L"配置加载失败。");
         ts_free(m);
         ts_config_free(&cfg);
         ts_free(cfg_path_u8);
@@ -140,7 +140,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
                     L"本次构建未包含 libcurl，无法发起真实请求。\n"
                     L"请安装 libcurl 后重新构建，或在配置中设置 \"mock_mode\": true。\n"
                     L"程序将以模拟模式继续运行。",
-                    L"TaskScheduler", MB_ICONWARNING | MB_OK);
+                    L"并行谱", MB_ICONWARNING | MB_OK);
         cfg.mock_mode = 1;
     }
 
@@ -151,4 +151,3 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     ts_config_free(&cfg);
     return rc;
 }
-
