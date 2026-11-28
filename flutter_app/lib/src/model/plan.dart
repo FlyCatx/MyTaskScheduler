@@ -9,6 +9,8 @@
 
 import 'dart:math';
 
+import 'task_group.dart';
+
 /// Completion state of a task. `needsReview` means "the previous version had this
 /// done, but the content changed, so the user must confirm again".
 enum Completion { todo, done, needsReview }
@@ -276,13 +278,24 @@ class LocalPlan {
   final List<TaskRecord> tasks;
   final List<PlanNote> notes;
 
-  const LocalPlan({this.summary = '', this.tasks = const [], this.notes = const []});
+  /// 0.5.1 分组表（版本内元数据）。旧数据缺字段/损坏时为空表，不按名称猜测。
+  /// C 核心不消费该字段（本地计划 JSON 多出的键会被忽略）；Dart 侧是权威来源。
+  final List<TaskGroup> groups;
+
+  const LocalPlan({
+    this.summary = '',
+    this.tasks = const [],
+    this.notes = const [],
+    this.groups = const <TaskGroup>[],
+  });
 
   Map<String, dynamic> toLocalJson() => <String, dynamic>{
         'schemaVersion': '1',
         'summary': summary,
         'tasks': tasks.map((t) => t.toLocalJson()).toList(growable: false),
         'notes': notes.map((n) => n.toJson()).toList(growable: false),
+        // 0.5.1：分组是本地元数据；旧读取方忽略该键，C 解析器也只读已知键。
+        'groups': groups.map((g) => g.toJson()).toList(growable: false),
       };
 
   TaskRecord? taskById(String id) {
@@ -292,11 +305,17 @@ class LocalPlan {
     return null;
   }
 
-  LocalPlan copyWith({String? summary, List<TaskRecord>? tasks, List<PlanNote>? notes}) =>
+  LocalPlan copyWith({
+    String? summary,
+    List<TaskRecord>? tasks,
+    List<PlanNote>? notes,
+    List<TaskGroup>? groups,
+  }) =>
       LocalPlan(
         summary: summary ?? this.summary,
         tasks: tasks ?? this.tasks,
         notes: notes ?? this.notes,
+        groups: groups ?? this.groups,
       );
 }
 
@@ -313,4 +332,3 @@ class IdGenerator {
     return '$prefix-$ts-$c$rnd';
   }
 }
-

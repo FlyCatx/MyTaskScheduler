@@ -4,11 +4,11 @@
 //   * [ExternalCalendarSource] 是用户管理的一个来源（一个本地 .ics 文件）；
 //   * [ExternalSourceSnapshot] 是某个来源最近一次成功导入的标准化结果，
 //     每个来源一份，独立落盘；来源之间互不影响（同一 UID 出现在两个来源里也
-//     各自独立，见 U01）；
+//     各自独立）；
 //   * [ExternalEventRecord] 是标准化后的事件（系列主体或单次覆盖），时间一律
 //     以 UTC 保存，另存原始秒精度；
 //   * [ExternalBusyInstance] 是展开后的占用实例，按规划时区的自然日拆分，
-//     供“运行时合成时间表”使用（见 T-D 的 timetable_composition.dart）。
+//     供“运行时合成时间表”使用（见 timetable_composition.dart）。
 //
 // 隐私约定：importedAt / summary / filePath 只用于本地显示，绝不进入模型请求；
 // 外部日历的标题与路径不得写进任何请求体。

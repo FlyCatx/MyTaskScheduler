@@ -14,6 +14,7 @@ import 'calendar.dart';
 import 'calendar_proposals.dart';
 import 'plan.dart';
 import 'settings.dart';
+import 'task_group.dart';
 import 'timetable.dart';
 
 enum MessageRole { user, notice }
@@ -222,6 +223,16 @@ class PlanVersion {
   /// 表示当时没有启用外部日历；仅用于历史提示，不参与计算。
   final ExternalCalendarRef? externalCalendarRef;
 
+  /// 0.5.1: 版本内分组表（大任务/组）。每个真实任务最多属于一个组；组与依赖图、
+  /// 执行签名、执行记录、排程片段相互独立。旧版本没有 `groups` 键时读为空表，
+  /// 只在正常保存时写入新键；空组与未分组都合法。
+  final List<TaskGroup> groups;
+
+  /// 0.5.1: 分组归属来源（taskId → `user` / `ai`），供任务 02 在修订时区分
+  /// “用户亲手改过的归属”和“上次 AI 提议的归属”。缺失 = 来源未知（按人工处理，
+  /// 不把旧数据误标成 AI 提议）。值的集合只允许这两个字符串。
+  final Map<String, String> groupAssignmentSources;
+
   const PlanVersion({
     required this.id,
     required this.conversationId,
@@ -241,9 +252,16 @@ class PlanVersion {
     this.timetable,
     this.modelSource,
     this.externalCalendarRef,
+    this.groups = const <TaskGroup>[],
+    this.groupAssignmentSources = const <String, String>{},
   });
 
-  LocalPlan get plan => LocalPlan(summary: summary, tasks: tasks, notes: notes);
+  LocalPlan get plan => LocalPlan(
+        summary: summary,
+        tasks: tasks,
+        notes: notes,
+        groups: groups,
+      );
 
   String get displayTitle {
     if (summary.trim().isNotEmpty) return summary.trim();
@@ -258,6 +276,8 @@ class PlanVersion {
     CalendarSchedule? calendar,
     Timetable? timetable,
     ExternalCalendarRef? externalCalendarRef,
+    List<TaskGroup>? groups,
+    Map<String, String>? groupAssignmentSources,
   }) =>
       PlanVersion(
         id: id,
@@ -278,6 +298,9 @@ class PlanVersion {
         timetable: timetable ?? this.timetable,
         modelSource: modelSource,
         externalCalendarRef: externalCalendarRef ?? this.externalCalendarRef,
+        groups: groups ?? this.groups,
+        groupAssignmentSources:
+            groupAssignmentSources ?? this.groupAssignmentSources,
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -300,6 +323,11 @@ class PlanVersion {
         'modelSource': modelSource?.toJson(),
         // 0.2.2: 历史版本的外部日历引用（旧数据没有该键 → 读回 null）。
         'externalCalendarRef': externalCalendarRef?.toJson(),
+        // 0.5.1: 分组是加性字段；旧数据没有 `groups` / `groupAssignmentSources`
+        // 时读成空表，正常保存时写入。
+        'groups': groups.map((g) => g.toJson()).toList(growable: false),
+        'groupAssignmentSources':
+            Map<String, String>.from(groupAssignmentSources),
         'tasks': tasks.map((t) {
           // Local-only facts are stored next to the plain task fields: the C core
           // neither needs nor is allowed to decide them.
@@ -352,7 +380,25 @@ class PlanVersion {
       timetable: Timetable.tryParse(j['timetable']),
       externalCalendarRef:
           ExternalCalendarRef.fromJson(j['externalCalendarRef']),
+      // 0.5.1：缺失/损坏都按“没有分组”兼容读取，不按标题猜测归属。
+      groups: TaskGroup.listFromJson(j['groups']),
+      groupAssignmentSources: _parseGroupSources(j['groupAssignmentSources']),
     );
+  }
+
+  /// 容错解析来源标记：只接受 `user` / `ai`，其余忽略（未知不误标）。
+  static Map<String, String> _parseGroupSources(Object? raw) {
+    if (raw is! Map) return const <String, String>{};
+    final out = <String, String>{};
+    for (final entry in raw.entries) {
+      final taskId = entry.key.toString().trim();
+      final value = entry.value;
+      if (taskId.isEmpty || value is! String) continue;
+      final source = value.trim().toLowerCase();
+      if (source != 'user' && source != 'ai') continue;
+      out[taskId] = source;
+    }
+    return Map<String, String>.unmodifiable(out);
   }
 }
 
