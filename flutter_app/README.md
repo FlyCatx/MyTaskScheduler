@@ -1,6 +1,6 @@
 # Flutter Windows 界面
 
-`flutter_app/` 包含 TaskScheduler 的 Flutter 桌面界面。界面通过 `ts_bridge.dll` 调用 C 内核处理分析、数据校验和计划操作；Dart 代码负责窗口、视图、交互、时间表编辑和本地状态协调。
+`flutter_app/` 包含并行谱的 Flutter 桌面界面。界面通过 `ts_bridge.dll` 调用 C 内核处理分析、数据校验和计划操作；Dart 代码负责窗口、视图、交互、时间表编辑和本地状态协调。
 
 ## 主要组成
 
