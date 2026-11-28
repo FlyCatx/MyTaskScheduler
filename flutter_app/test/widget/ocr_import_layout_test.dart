@@ -4,7 +4,7 @@
 //
 // test/ocr/ocr_import_dialog_test.dart（ocr-dev2 的目录）里，本文件不改它们。
 //
-// 布局检查：
+// 验收点（0.5.0 任务 05/06/08 更新）：
 //   * 选择阶段：格式/文字层说明并入文件控件（按钮 Tooltip + 控件内简短提示），
 //     初始页两段常驻说明（文件格式+文字层处理、后续联网边界）整段删除、不占位；
 //     标题栏问号提示统一为“使用说明”，帮助里只有格式与提取方式，不再有联网边界
@@ -298,6 +298,21 @@ void main() {
       expect(find.byKey(key), findsOneWidget);
       expect(insideCard(tester, key), isTrue, reason: '$key 必须在卡片内可见');
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('页范围与渲染 DPI 同一行等高对齐（0.5.2 修正）', (tester) async {
+    await setSurface(tester, const Size(1280, 900));
+    await openConfigure(tester, 'scan.pdf');
+
+    final pageSpec = tester.getRect(find.byKey(const Key('ocr-page-spec')));
+    final dpi = tester.getRect(find.byKey(const Key('ocr-dpi')));
+    expect((pageSpec.top - dpi.top).abs(), lessThanOrEqualTo(1.0),
+        reason: '页范围与渲染 DPI 外框上缘应对齐（实测 ${pageSpec.top} vs ${dpi.top}）');
+    expect((pageSpec.height - dpi.height).abs(), lessThanOrEqualTo(1.0),
+        reason: '页范围与渲染 DPI 外框高度应一致（实测 ${pageSpec.height} vs ${dpi.height}）');
+    expect(find.text('页范围（留空 = 全部页）'), findsOneWidget);
+    expect(find.text('渲染 DPI'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

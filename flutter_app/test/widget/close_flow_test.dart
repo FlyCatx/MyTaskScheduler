@@ -148,7 +148,7 @@ void main() {
     // 通过“应用 → 关于”打开设置窗口（一个真实路由）。
     await tester.tap(find.text('应用'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('关于 TaskScheduler'));
+    await tester.tap(find.text('关于 并行谱'));
     await tester.pumpAndSettle();
     expect(find.text('版本信息'), findsOneWidget);
 

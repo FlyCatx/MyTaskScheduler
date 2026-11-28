@@ -55,9 +55,10 @@ const ChunkedEstimateView _estimate = ChunkedEstimateView(
 );
 
 class _Harness {
-  _Harness(this.controller);
+  _Harness(this.controller, {this.estimate = _estimate});
 
   final _HangingChunkController controller;
+  final ChunkedEstimateView estimate;
 
   Widget build() => MaterialApp(
         theme: buildAppTheme(Brightness.light),
@@ -69,7 +70,7 @@ class _Harness {
                 onPressed: () => ChunkedAnalysisDialog.show(
                   context,
                   controller: controller,
-                  estimate: _estimate,
+                  estimate: estimate,
                 ),
                 child: const Text('打开分块分析'),
               ),
@@ -77,6 +78,32 @@ class _Harness {
           ),
         ),
       );
+}
+
+/// 没有文本材料、只有时间表/计划上下文时的预估：仍可分块分析。
+const ChunkedEstimateView _estimateNoMaterial = ChunkedEstimateView(
+  chunkCount: 1,
+  estimatedExtractionRequests: 1,
+  estimatedMergeRequestsMax: 0,
+  maxTotalRequests: 1,
+  maxConcurrentRequests: 1,
+  maxMergeLayers: 0,
+  estimatedMaterialTokens: 0,
+  materialBytes: 0,
+  singleRequestUtf8Bytes: 24000,
+  documentCount: 0,
+  pageCoverage: <String>[],
+  missingPages: <String>[],
+  costNotice: '费用未知：按实际请求次数与所用模型计费，不虚构金额。',
+  needsChunking: true,
+);
+
+/// 常规分析/分块分析已有作业在跑：启动按钮必须与可执行性一致（禁用）。
+class _BusyController extends _HangingChunkController {
+  _BusyController({required super.engine, required super.store});
+
+  @override
+  bool get isRunning => true;
 }
 
 void main() {
@@ -163,5 +190,43 @@ void main() {
     expect(find.byKey(const Key('chunked-start')), findsNothing);
     expect(find.text('关闭'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('材料为 0 也说明仍有时间表/计划上下文，并给可执行添加入口', (tester) async {
+    final controller = _HangingChunkController(
+      engine: FakeScheduleEngine(),
+      store: InMemorySessionRepository(),
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+        _Harness(controller, estimate: _estimateNoMaterial).build());
+    await tester.tap(find.byKey(const Key('open-chunked')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('chunked-no-material-note')), findsOneWidget);
+    expect(find.textContaining('将只使用时间表与计划上下文'), findsOneWidget);
+    // 不是只凭“材料数为 0”就禁用：仍可启动真实的 1 块分析。
+    final start = tester
+        .widget<FilledButton>(find.byKey(const Key('chunked-start')));
+    expect(start.onPressed, isNotNull);
+
+    // 添加入口真的能回到材料输入处（关闭本层对话框），不是死按钮。
+    await tester.tap(find.byKey(const Key('chunked-add-material-entry')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('chunked-analysis-dialog')), findsNothing);
+  });
+
+  testWidgets('已有分析在跑：开始按钮与真实可执行性一致（禁用）', (tester) async {
+    final controller = _BusyController(
+      engine: FakeScheduleEngine(),
+      store: InMemorySessionRepository(),
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_Harness(controller).build());
+    await tester.tap(find.byKey(const Key('open-chunked')));
+    await tester.pumpAndSettle();
+    final start = tester
+        .widget<FilledButton>(find.byKey(const Key('chunked-start')));
+    expect(start.onPressed, isNull, reason: '已有作业在跑时不能启动第二个');
   });
 }

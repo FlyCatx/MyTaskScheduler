@@ -9,7 +9,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskscheduler_flutter/src/model/calendar.dart';
+import 'package:taskscheduler_flutter/src/model/display.dart';
+import 'package:taskscheduler_flutter/src/model/plan.dart';
 import 'package:taskscheduler_flutter/src/model/session.dart';
+import 'package:taskscheduler_flutter/src/model/task_group.dart';
 import 'package:taskscheduler_flutter/src/state/calendar_planner.dart';
 import 'package:taskscheduler_flutter/src/state/task_interaction.dart';
 import 'package:taskscheduler_flutter/src/ui/calendar_gantt.dart';
@@ -83,6 +86,131 @@ Future<void> dragInSteps(
   await tester.pumpAndSettle();
 }
 
+/// 分组甘特测试数据：三组 + 空组 + 未分组；覆盖未排、完成、跨组依赖、多片段、未知工时。
+///
+/// * grp-1（第一阶段）：g1-a（定时两段跨日）、g1-b（依赖 a）、done-f（已完成）；
+/// * grp-2（第二阶段）：g2-c（依赖 g1-a，跨组依赖，与 a 时间重叠）、g2-u（未知工时未排）；
+/// * grp-unsched：g2-d（待确认），全部未排；
+/// * grp-empty：空组；
+/// * ungrouped-e：不属于任何组，进入“未分组”伪组。
+LocalPlan groupedPlan() => const LocalPlan(
+      summary: '分组甘特样例',
+      tasks: <TaskRecord>[
+        TaskRecord(
+          id: 'g1-a',
+          name: '整理实验要求',
+          estimatedHours: 0.5,
+          executionSignature: 'sig-a',
+        ),
+        TaskRecord(
+          id: 'g1-b',
+          name: '实现 ListInit',
+          dependsOn: <String>['g1-a'],
+          estimatedHours: 2,
+          executionSignature: 'sig-b',
+        ),
+        TaskRecord(
+          id: 'done-f',
+          name: '已完成的历史任务',
+          estimatedHours: 1,
+          executionSignature: 'sig-f',
+          completion: Completion.done,
+        ),
+        TaskRecord(
+          id: 'g2-c',
+          name: '编写实验报告',
+          dependsOn: <String>['g1-a'],
+          estimatedHours: 1,
+          executionSignature: 'sig-c',
+        ),
+        TaskRecord(
+          id: 'g2-u',
+          name: '未知工时的任务',
+          executionSignature: 'sig-u',
+        ),
+        TaskRecord(
+          id: 'g2-d',
+          name: '待补充材料',
+          estimatedHours: 1,
+          preconditions: <Precondition>[
+            Precondition(description: '等待材料', status: 'unknown'),
+          ],
+          executionSignature: 'sig-d',
+        ),
+        TaskRecord(
+          id: 'ungrouped-e',
+          name: '临时任务',
+          estimatedHours: 1,
+          executionSignature: 'sig-e',
+        ),
+      ],
+    );
+
+PlanVersion groupedVersion() {
+  final plan = groupedPlan();
+  return PlanVersion(
+    id: 'ver-groups',
+    conversationId: 'conv-groups',
+    createdAt: at('2026-11-17 07:00'),
+    summary: plan.summary,
+    tasks: plan.tasks,
+    groups: const <TaskGroup>[
+      TaskGroup(
+        id: 'grp-1',
+        name: '第一阶段',
+        order: 0,
+        taskIds: <String>['g1-a', 'g1-b', 'done-f'],
+      ),
+      TaskGroup(
+        id: 'grp-2',
+        name: '第二阶段',
+        order: 1,
+        taskIds: <String>['g2-c', 'g2-u'],
+      ),
+      TaskGroup(
+        id: 'grp-unsched',
+        name: '全部未排',
+        order: 2,
+        taskIds: <String>['g2-d'],
+      ),
+      TaskGroup(id: 'grp-empty', name: '空组', order: 3, taskIds: <String>[]),
+    ],
+    calendar: CalendarSchedule(
+      settings: settings(),
+      segments: <ScheduleSegment>[
+        ScheduleSegment(
+          id: 's-g1a-1',
+          taskId: 'g1-a',
+          start: at('2026-11-18 08:00'),
+          end: at('2026-11-18 08:30'),
+        ),
+        ScheduleSegment(
+          id: 's-g1a-2',
+          taskId: 'g1-a',
+          start: at('2026-11-19 08:00'),
+          end: at('2026-11-19 09:00'),
+        ),
+        // 与 s-g1a-1 重叠：用于折叠前后冲突输出对照。
+        ScheduleSegment(
+          id: 's-g2c-1',
+          taskId: 'g2-c',
+          start: at('2026-11-18 08:15'),
+          end: at('2026-11-18 08:45'),
+        ),
+        ScheduleSegment(
+          id: 's-ung-e',
+          taskId: 'ungrouped-e',
+          start: at('2026-11-18 20:00'),
+          end: at('2026-11-18 21:00'),
+        ),
+      ],
+    ),
+  );
+}
+
+DisplaySnapshot groupedSnapshot() =>
+    FakeScheduleEngine.buildSnapshotFor(groupedPlan());
+
 void main() {
   final plan = samplePlan();
   final snapshot = FakeScheduleEngine.buildSnapshotFor(plan);
@@ -123,6 +251,8 @@ void main() {
     required CalendarSchedule schedule,
     required CalendarActions calendarActions,
     PlanVersion? versionOverride,
+    DisplaySnapshot? snapshotOverride,
+    TaskInteraction? interaction,
   }) async {
     await tester.pumpWidget(MaterialApp(
       theme: buildAppTheme(Brightness.light),
@@ -131,10 +261,10 @@ void main() {
           width: 1200,
           height: 700,
           child: CalendarGanttView(
-            snapshot: snapshot,
+            snapshot: snapshotOverride ?? snapshot,
             version: versionOverride ?? version,
             schedule: schedule,
-            interaction: TaskInteraction(),
+            interaction: interaction ?? TaskInteraction(),
             actions: calendarActions,
             clock: at('2026-11-17 23:00'),
           ),
@@ -584,18 +714,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('相对工时只保留模式选择 + 返回日历，切回仍写回 setGanttMode',
+  testWidgets('相对工时只保留模式切换（无返回日历/说明），切回仍写回 setGanttMode',
       (tester) async {
     final modes = await pumpPanel(tester, initialMode: 'relative');
     expect(find.byType(GanttChartView), findsOneWidget);
-    expect(find.byKey(const Key('gantt-back-to-calendar')), findsOneWidget);
+    // 0.5.2 任务 04：图 4 红框的“返回日历”按钮与整段说明已删除，只留模式切换。
+    expect(find.byKey(const Key('gantt-back-to-calendar')), findsNothing);
+    expect(find.text('返回日历'), findsNothing);
+    expect(find.textContaining('相对工时不使用日历时间轴'), findsNothing);
+    expect(find.text('日历排程'), findsOneWidget);
+    expect(find.text('相对工时'), findsOneWidget);
     // 仅对日历有效的操作在相对工时视图里不出现。
     expect(find.text('自动安排'), findsNothing);
     expect(find.text('重排全部'), findsNothing);
     expect(find.text('可用时间'), findsNothing);
     expect(find.text('周'), findsNothing);
 
-    await tester.tap(find.byKey(const Key('gantt-back-to-calendar')));
+    // 仍然用紧邻的“日历排程／相对工时”切换往返，并经 onModeChanged 写回。
+    await tester.tap(find.text('日历排程'));
     await tester.pumpAndSettle();
     expect(modes, <String>['calendar'], reason: '模式切换必须经 onModeChanged 写回');
     expect(find.byType(CalendarGanttView), findsOneWidget);
@@ -607,6 +743,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(modes, <String>['calendar', 'relative']);
     expect(find.byType(GanttChartView), findsOneWidget);
+  });
+
+  testWidgets('相对工时视图没有底部“没有可立即执行的任务”橙色提示，图表吃满高度',
+      (tester) async {
+    final note = '没有可立即执行的任务：所有剩余任务均受阻/待确认，'
+        '或依赖受阻/待确认的前置任务';
+    final withNote = CalendarSchedule(
+      settings: version.calendar.settings,
+      segments: version.calendar.segments,
+      autoGenerated: version.calendar.autoGenerated,
+      note: note,
+    );
+    await pumpPanel(tester,
+        initialMode: 'relative', schedule: withNote, size: const Size(1200, 700));
+    // 第二处红框：提示文案、橙色容器与其边距/高度都不在相对工时视图。
+    expect(find.textContaining('没有可立即执行的任务'), findsNothing);
+    expect(find.textContaining('所有剩余任务均受阻'), findsNothing);
+    // 图表占满模式条之外的可用高度（没有被隐藏的提示条吃掉空间）。
+    final chart = tester.getRect(find.byType(GanttChartView));
+    final panel = tester.getRect(find.byType(GanttPanel));
+    expect(panel.bottom - chart.bottom, lessThanOrEqualTo(2),
+        reason: '图表底部直接贴住面板底部，不存在提示条容器');
+    expect(chart.height, greaterThan(600));
+    // 模式切换仍可用：切到日历后，排程说明属于日历视图（不在本项删除范围）。
+    await tester.tap(find.text('日历排程'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CalendarGanttView), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('窄窗只整组换行、不溢出，工具仍然可达', (tester) async {
@@ -770,5 +934,372 @@ void main() {
       matching: find.byType(FilledButton),
     ));
     expect(auto.onPressed, isNull);
+  });
+
+  // ---------------------------------------------------------------- 分组行
+
+  int conflictRowCount(WidgetTester tester) =>
+      find
+          .byWidgetPredicate((widget) =>
+              widget.key is ValueKey<String> &&
+              (widget.key! as ValueKey<String>)
+                  .value
+                  .startsWith('calendar-conflict-row-'))
+          .evaluate()
+          .length;
+
+  testWidgets('唯一可见行顺序：无分组时保持旧顺序；分组时组行+缩进子行', (tester) async {
+    // 无分组：旧计划行为不变（已排 → 未排期说明 → 已完成说明）。
+    final legacySnapshot = FakeScheduleEngine.buildSnapshotFor(samplePlan());
+    final legacyRows = buildGanttRows(
+      snapshot: legacySnapshot,
+      isExpanded: (_) => true,
+    );
+    expect(legacyRows.map((r) => r.kind),
+        isNot(contains(GanttRowKind.group)));
+    expect(legacyRows.map((r) => r.caption), contains('未排期'));
+
+    // 有分组：初始收起 → 4 个组行（3 个真实组 + 未分组伪组），子任务不出现。
+    final gv = groupedVersion();
+    final snapshot = groupedSnapshot();
+    final collapsedRows = buildGanttRows(
+      snapshot: snapshot,
+      groups: ganttGroupsFromVersion(gv),
+      isExpanded: (_) => false,
+    );
+    expect(collapsedRows.where((r) => r.isGroup), hasLength(5));
+    expect(collapsedRows.where((r) => r.isTask), isEmpty);
+    expect(
+      collapsedRows.map((r) => r.group?.id).toList(),
+      <String>[
+        'grp-1',
+        'grp-2',
+        'grp-unsched',
+        'grp-empty',
+        kGanttUngroupedGroupId,
+      ],
+    );
+
+    // 展开 grp-1：组内子行按计划建议/显示顺序排列（与任务清单一致），全部缩进一级；
+    // 旧的“已排/未排/已完成”语义由每个子行自己的状态文案表达。
+    final expandedRows = buildGanttRows(
+      snapshot: snapshot,
+      groups: ganttGroupsFromVersion(gv),
+      isExpanded: (id) => id == 'grp-1',
+    );
+    final expectedOrder = <String>[
+      for (final id in snapshot.order)
+        if (const <String>{'g1-a', 'g1-b', 'done-f'}.contains(id)) id,
+    ];
+    final childTasks = expandedRows
+        .where((r) => r.isTask && r.depth == 1)
+        .toList(growable: false);
+    expect(childTasks.map((r) => r.task!.id).toList(), expectedOrder,
+        reason: '组内子任务顺序必须是计划建议/显示顺序，不是 taskIds 存储顺序');
+    expect(childTasks.every((r) => r.depth == 1), isTrue);
+    expect(
+      expandedRows
+          .firstWhere((r) => r.isTask && r.task!.id == 'done-f')
+          .task!
+          .isDone,
+      isTrue,
+    );
+    // 组内不再插入额外的分节说明行（顺序与任务清单一致）。
+    final groupStart = expandedRows.indexWhere((r) => r.group?.id == 'grp-1');
+    final nextGroup = expandedRows.indexWhere((r) => r.isGroup && r.group?.id == 'grp-2');
+    expect(
+      expandedRows
+          .sublist(groupStart + 1, nextGroup)
+          .where((r) => r.isCaption),
+      isEmpty,
+    );
+
+    // 悬空引用忽略；重复成员只归第一个组（不画两次）。
+    final withDangling = buildGanttRows(
+      snapshot: snapshot,
+      groups: <GanttGroupView>[
+        const GanttGroupView(
+            id: 'grp-x', name: 'X', taskIds: <String>['g1-a', 'not-exist']),
+        const GanttGroupView(
+            id: 'grp-y', name: 'Y', taskIds: <String>['g1-a', 'g2-c']),
+      ],
+      isExpanded: (_) => true,
+    );
+    final g1aRows =
+        withDangling.where((r) => r.isTask && r.task!.id == 'g1-a');
+    expect(g1aRows, hasLength(1));
+    expect(withDangling.any((r) => r.task?.id == 'not-exist'), isFalse);
+  });
+
+  testWidgets('日历视图：初始组摘要/空组/未分组入口；展开子行且两侧行高一致', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gv = groupedVersion();
+    final record = Recorded();
+    await pumpCalendar(
+      tester,
+      schedule: gv.calendar,
+      calendarActions: actions(record),
+      versionOverride: gv,
+      snapshotOverride: groupedSnapshot(),
+    );
+
+    // 初始收起：只看到组摘要与未分组入口。
+    expect(find.byKey(const Key('calendar-group-toggle-grp-1')), findsOneWidget);
+    expect(find.byKey(const Key('calendar-group-toggle-grp-2')), findsOneWidget);
+    expect(find.byKey(const Key('calendar-group-toggle-grp-empty')),
+        findsOneWidget);
+    expect(find.byKey(const Key('calendar-group-toggle-grp-unsched')),
+        findsOneWidget);
+    expect(find.byKey(const Key('calendar-group-toggle-__ungrouped__')),
+        findsOneWidget);
+    expect(find.text('整理实验要求'), findsNothing);
+    expect(find.text('实现 ListInit'), findsNothing);
+    expect(find.textContaining('完成 1/3'), findsWidgets);
+    expect(find.text('暂无任务'), findsWidgets);
+    // 全部未排的组显示“未排期”；含未知工时的组明确提示，不伪造总量。
+    expect(find.textContaining('未排期'), findsWidgets);
+    expect(find.textContaining('工时待确认'), findsWidgets);
+    // 未分组默认展开：旧任务可见可编辑。
+    expect(find.text('临时任务'), findsOneWidget);
+
+    // 组条：grp-1/grp-2 有排程；空组与全未排组没有组条。
+    expect(find.byKey(const Key('calendar-group-bar-grp-1')), findsOneWidget);
+    expect(find.byKey(const Key('calendar-group-bar-grp-2')), findsOneWidget);
+    expect(find.byKey(const Key('calendar-group-bar-grp-empty')), findsNothing);
+    expect(find.byKey(const Key('calendar-group-bar-grp-unsched')), findsNothing);
+
+    // 展开：子行出现，左右两侧行高一致（同一可见行顺序）。
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('整理实验要求'), findsOneWidget);
+    expect(find.text('实现 ListInit'), findsOneWidget);
+    final labelHeight = tester
+        .getSize(find.byKey(const Key('calendar-group-toggle-grp-1')))
+        .height;
+    final canvasHeight = tester
+        .getSize(find.byKey(const Key('calendar-group-row-grp-1')))
+        .height;
+    expect(labelHeight, closeTo(canvasHeight, 0.5));
+    // 展开后仍是同一批段，没有重复占用。
+    expect(
+      find.byKey(const Key('calendar-segment-s-g1a-1')),
+      findsOneWidget,
+    );
+
+    // 再次收起：子行消失，摘要仍在。
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('整理实验要求'), findsNothing);
+    expect(find.byKey(const Key('calendar-group-bar-grp-1')), findsOneWidget);
+  });
+
+  testWidgets('组条覆盖最早至最晚片段（跨日多段），并显示完成数/总数', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gv = groupedVersion();
+    await pumpCalendar(
+      tester,
+      schedule: gv.calendar,
+      calendarActions: actions(Recorded()),
+      versionOverride: gv,
+      snapshotOverride: groupedSnapshot(),
+    );
+    final bar = find.byKey(const Key('calendar-group-bar-grp-1'));
+    expect(bar, findsOneWidget);
+    final barRect = tester.getRect(bar);
+    // 展开后直接比较段的实际几何：组条左缘=最早段左缘，右缘=最晚段右缘。
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-1')));
+    await tester.pumpAndSettle();
+    final firstSegment = tester
+        .getRect(find.byKey(const Key('calendar-segment-s-g1a-1')));
+    final lastSegment = tester
+        .getRect(find.byKey(const Key('calendar-segment-s-g1a-2')));
+    expect(barRect.left, closeTo(firstSegment.left, 2.0));
+    expect(barRect.right, closeTo(lastSegment.right, 2.0));
+    // 跨日多段：宽度明显大于一天。
+    expect(barRect.width, greaterThan(24 * 40));
+    expect(find.textContaining('1/3'), findsWidgets);
+  });
+
+  testWidgets('折叠前后业务输入与冲突输出不变；隐藏冲突任务仍可定位', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gv = groupedVersion();
+    final interaction = TaskInteraction();
+    addTearDown(interaction.dispose);
+    await pumpCalendar(
+      tester,
+      schedule: gv.calendar,
+      calendarActions: actions(Recorded()),
+      versionOverride: gv,
+      snapshotOverride: groupedSnapshot(),
+      interaction: interaction,
+    );
+    // 初始全部收起。
+    final collapsedCount = conflictRowCount(tester);
+    expect(collapsedCount, greaterThan(0), reason: '样例必须含一处重叠冲突');
+    final collapsedHeader = find.textContaining('冲突 $collapsedCount 处');
+    expect(collapsedHeader, findsOneWidget);
+
+    // 展开两个真实组 + 未分组：冲突数/条目不得变化（业务输入来自完整任务集合）。
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-2')));
+    await tester.pumpAndSettle();
+    expect(conflictRowCount(tester), collapsedCount);
+    expect(find.textContaining('冲突 $collapsedCount 处'), findsOneWidget);
+
+    // 隐藏冲突任务所在组：冲突输出仍不变。
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-2')));
+    await tester.pumpAndSettle();
+    expect(find.text('编写实验报告'), findsNothing);
+    expect(conflictRowCount(tester), collapsedCount);
+
+    // 定位被收起的子任务：先展开所属组再定位，保留任务选择，不误跳其他任务。
+    interaction.selectAndReveal('g2-c', view: 'calendar');
+    await tester.pumpAndSettle();
+    expect(find.text('编写实验报告'), findsOneWidget);
+    expect(interaction.selectedTaskId, 'g2-c');
+    expect(interaction.detailTaskId, 'g2-c');
+  });
+
+  testWidgets('组条不接收叶子的拖动/开始/结束/完成', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gv = groupedVersion();
+    final record = Recorded();
+    await pumpCalendar(
+      tester,
+      schedule: gv.calendar,
+      calendarActions: actions(record),
+      versionOverride: gv,
+      snapshotOverride: groupedSnapshot(),
+    );
+    final bar = find.byKey(const Key('calendar-group-bar-grp-1'));
+    await dragInSteps(tester, tester.getCenter(bar), const Offset(80, 0));
+    expect(record.commits, isEmpty, reason: '组条不是可编辑片段，拖动不得提交排程');
+    expect(find.byKey(const Key('calendar-segment-s-g1a-1')), findsNothing,
+        reason: '组收起时子片段不可单独拖动');
+    // 点击组条只展开/收起，不选中叶子任务。
+    await tester.tap(bar);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('calendar-segment-s-g1a-1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('相对工时视图：同样的组摘要行与汇总条，展开/定位行为一致', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gv = groupedVersion();
+    final interaction = TaskInteraction();
+    addTearDown(interaction.dispose);
+    final snapshot = groupedSnapshot();
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(Brightness.light),
+      home: Scaffold(
+        body: SizedBox(
+          width: 1200,
+          height: 700,
+          child: GanttChartView(
+            snapshot: snapshot,
+            interaction: interaction,
+            groups: ganttGroupsFromVersion(gv),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // 同一份行顺序：初始收起组摘要 + 未分组展开。
+    expect(find.byKey(const Key('gantt-group-toggle-grp-1')), findsOneWidget);
+    expect(find.byKey(const Key('gantt-group-toggle-grp-empty')),
+        findsOneWidget);
+    expect(find.byKey(const Key('gantt-group-toggle-grp-unsched')),
+        findsOneWidget);
+    expect(find.byKey(const Key('gantt-group-toggle-__ungrouped__')),
+        findsOneWidget);
+    expect(find.text('整理实验要求'), findsNothing);
+    expect(find.text('临时任务'), findsOneWidget);
+    expect(find.text('暂无任务'), findsWidgets);
+    expect(find.textContaining('未排期'), findsWidgets);
+    // grp-1 相对汇总条：g1-a(0–0.5h) + g1-b(0.5–2.5h) = 0–2.5h。
+    final bar = find.byKey(const ValueKey('gantt-group-bar-grp-1'));
+    expect(bar, findsOneWidget);
+    expect(find.textContaining('1/3'), findsWidgets);
+
+    // 展开后子任务出现，左右行仍然同序。
+    await tester.tap(find.byKey(const Key('gantt-group-toggle-grp-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('整理实验要求'), findsOneWidget);
+    expect(find.text('实现 ListInit'), findsOneWidget);
+
+    // 定位折叠中的子任务：先展开组再定位。
+    await tester.tap(find.byKey(const Key('gantt-group-toggle-grp-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('整理实验要求'), findsNothing);
+    interaction.selectAndReveal('g1-b', view: 'gantt');
+    await tester.pumpAndSettle();
+    expect(find.text('实现 ListInit'), findsOneWidget);
+    expect(interaction.selectedTaskId, 'g1-b');
+    // 相对工时坐标：组条宽度 = 2.5h * 每小时像素，非负且有进度填充。
+    final barRect = tester.getRect(bar);
+    expect(barRect.width, greaterThan(24));
+  });
+
+  testWidgets('长组名换行 + 缩放后左右行仍对齐，不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gv = groupedVersion();
+    final longNamed = PlanVersion(
+      id: gv.id,
+      conversationId: gv.conversationId,
+      createdAt: gv.createdAt,
+      summary: gv.summary,
+      tasks: gv.tasks,
+      groups: <TaskGroup>[
+        const TaskGroup(
+          id: 'grp-long',
+          name: '这是一个非常长的大任务名称，需要在两行内换行显示而不撑破左右行',
+          order: 0,
+          taskIds: <String>['g1-a', 'g1-b'],
+        ),
+      ],
+      calendar: gv.calendar,
+    );
+    await pumpCalendar(
+      tester,
+      schedule: longNamed.calendar,
+      calendarActions: actions(Recorded()),
+      versionOverride: longNamed,
+      snapshotOverride: FakeScheduleEngine.buildSnapshotFor(longNamed.plan),
+    );
+    expect(find.byKey(const Key('calendar-group-toggle-grp-long')),
+        findsOneWidget);
+    await tester.tap(find.byKey(const Key('calendar-group-toggle-grp-long')));
+    await tester.pumpAndSettle();
+    final labelHeight = tester
+        .getSize(find.byKey(const Key('calendar-group-toggle-grp-long')))
+        .height;
+    final rowHeight = tester
+        .getSize(find.byKey(const Key('calendar-group-row-grp-long')))
+        .height;
+    expect(labelHeight, closeTo(rowHeight, 0.5),
+        reason: '长组名换行后左右行高必须一致');
+    // 缩放后仍一致。
+    await tester.tap(find.byKey(const Key('calendar-zoom-in')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getSize(find.byKey(const Key('calendar-group-toggle-grp-long')))
+          .height,
+      closeTo(
+        tester
+            .getSize(find.byKey(const Key('calendar-group-row-grp-long')))
+            .height,
+        0.5,
+      ),
+    );
+    expect(tester.takeException(), isNull);
   });
 }

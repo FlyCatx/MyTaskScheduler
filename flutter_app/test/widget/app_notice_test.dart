@@ -83,6 +83,17 @@ Rect _cardRect(WidgetTester tester) {
   return tester.getRect(container);
 }
 
+/// 指定消息文本所在卡片的矩形（多条通知时按文案区分）。
+Rect _cardRectFor(WidgetTester tester, String text) {
+  final container = find
+      .ancestor(
+        of: find.text(text),
+        matching: find.byType(Container),
+      )
+      .first;
+  return tester.getRect(container);
+}
+
 void main() {
   testWidgets('短成功一次完整显示：图标/文案/关闭对齐，无 SnackBar', (tester) async {
     await _pump(tester);
@@ -479,6 +490,77 @@ void main() {
     // 同一句提示重复投递只更新一条（不堆叠）。
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
+  });
+
+  // ------------------------------------------------ 0.5.2 任务 07：会话栏边界
+
+  testWidgets('通知限制在最左会话栏内：宽度=会话栏-内边距，右边界不越界、长标题换行',
+      (tester) async {
+    await _pump(tester, size: const Size(1440, 900));
+    AppNotices.instance.setLeftColumnWidth(244); // 常驻会话栏宽度
+    await tester.pumpAndSettle();
+    const longTitle = '继续计时：这是一个很长很长的任务名称，用来验证通知在会话栏内换行而不越界';
+    AppNotices.instance.show(kind: AppNoticeKind.success, message: longTitle);
+    await tester.pumpAndSettle();
+
+    final card = _cardRect(tester);
+    // 宽度 = 会话栏 244 - 两侧内边距 12*2 = 220，左侧从 12 开始。
+    expect(card.left, closeTo(12, 0.5));
+    expect(card.width, closeTo(220, 1.5));
+    expect(card.right, lessThanOrEqualTo(244 - 12 + 0.5),
+        reason: '右边界必须留在会话栏内');
+    final message = find.byKey(const Key('app-notice-message'));
+    expect(tester.widget<Text>(message).maxLines, isNull, reason: '长标题换行');
+    expect(tester.getRect(message).height, greaterThan(20));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('多条通知在会话栏内向上排列，关闭键仍可用', (tester) async {
+    await _pump(tester, size: const Size(1440, 900));
+    AppNotices.instance.setLeftColumnWidth(244);
+    await tester.pumpAndSettle();
+    AppNotices.instance.show(
+        kind: AppNoticeKind.success, message: '已暂停计时（暂停时间不计入实际耗时）');
+    AppNotices.instance.show(
+        kind: AppNoticeKind.success, message: '继续计时：整理需求');
+    await tester.pumpAndSettle();
+
+    final older = _cardRectFor(tester, '已暂停计时（暂停时间不计入实际耗时）');
+    final newer = _cardRectFor(tester, '继续计时：整理需求');
+    // 新通知在下方，旧通知被向上推（向上排列）。
+    expect(newer.top, greaterThan(older.top));
+    expect(newer.bottom, greaterThan(older.bottom));
+    for (final rect in <Rect>[older, newer]) {
+      expect(rect.left, greaterThanOrEqualTo(12 - 0.5));
+      expect(rect.right, lessThanOrEqualTo(244 - 12 + 0.5));
+    }
+    // 关闭最新一条后，前一条仍在且仍在会话栏内。
+    await tester.tap(find.byKey(const Key('app-notice-dismiss')).last);
+    await tester.pumpAndSettle();
+    expect(find.text('继续计时：整理需求'), findsNothing);
+    expect(find.text('已暂停计时（暂停时间不计入实际耗时）'), findsOneWidget);
+    expect(_cardRect(tester).right, lessThanOrEqualTo(244 - 12 + 0.5));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('会话栏收起（宽度不足）时不绘制跨栏浮层，展开后恢复显示',
+      (tester) async {
+    await _pump(tester, size: const Size(1440, 900));
+    AppNotices.instance.setLeftColumnWidth(40); // 收起为 rail，放不下可读文字
+    await tester.pumpAndSettle();
+    AppNotices.instance.show(
+        kind: AppNoticeKind.success, message: '继续计时：整理需求');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app-notice-message')), findsNothing,
+        reason: '收起态不绘制跨栏浮层（通知留在队列）');
+    expect(find.byKey(const Key('app-notice-host')), findsOneWidget);
+
+    // 展开会话栏后重新按会话栏宽度显示。
+    AppNotices.instance.setLeftColumnWidth(244);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app-notice-message')), findsOneWidget);
+    expect(_cardRect(tester).right, lessThanOrEqualTo(244 - 12 + 0.5));
+    expect(tester.takeException(), isNull);
   });
 }
 

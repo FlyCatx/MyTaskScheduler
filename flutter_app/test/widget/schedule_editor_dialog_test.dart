@@ -245,6 +245,27 @@ void main() {
     expect(event.blocksScheduling, isTrue, reason: '新建默认占用排程时间');
   });
 
+  testWidgets('表单对齐：备注与时区只有一个可展开标题；开始/结束时间标签一致',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = await _readyController();
+
+    await _open(tester, controller: controller);
+    // 0.5.1 任务 09：外层 section 标题与折叠标题不再重复出现。
+    expect(find.text('备注与时区'), findsOneWidget);
+    expect(find.text('开始时间'), findsOneWidget);
+    expect(find.text('结束时间'), findsOneWidget);
+
+    // 展开后备注与时区字段同一区；点空档预填/保存等既有行为不受影响。
+    await tester.ensureVisible(find.text('备注与时区'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('备注与时区'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('schedule-notes')), findsOneWidget);
+    expect(find.byKey(const Key('schedule-timezone')), findsOneWidget);
+  });
+
   testWidgets('标题为空时就地提示且不关闭弹窗、不写数据', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1200, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -870,5 +891,53 @@ void main() {
     await tester.tap(find.byKey(const Key('schedule-blocks')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('schedule-conflict-banner')), findsNothing);
+  });
+
+  // ---------------------------------------------------------------- 0.5.2 任务 01
+
+  testWidgets('底栏：取消在左、保存在右，且保存与输入框右边缘对齐', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = await _readyController();
+    await _open(tester, controller: controller);
+
+    final cancel = tester.getRect(find.byKey(const Key('schedule-cancel')));
+    final save = tester.getRect(find.byKey(const Key('schedule-save')));
+    final title = tester.getRect(find.byKey(const Key('schedule-title')));
+    expect(cancel.right, lessThanOrEqualTo(save.left), reason: '取消在左、保存在右');
+    expect(save.right, moreOrLessEquals(title.right, epsilon: 1.0),
+        reason: '保存与输入框右边缘对齐（同一内容内边距，无偏移量模拟）');
+    expect(cancel.left, greaterThan(tester.getRect(
+            find.byKey(const Key('schedule-editor-dialog'))).center.dx),
+        reason: '操作组整体靠右');
+  });
+
+  testWidgets('重复区块与「备注与时区」拉开区块间距，展开后字段自然下移', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = await _readyController();
+    await _open(tester, controller: controller);
+
+    final repeat = tester.getRect(find.byKey(const Key('schedule-repeat')));
+    final toggleFinder = find.byKey(const Key('schedule-notes-timezone-toggle'));
+    final toggleBefore = tester.getRect(toggleFinder);
+    expect(toggleBefore.top - repeat.bottom, greaterThanOrEqualTo(12),
+        reason: '重复与备注折叠行之间要有独立区块间距');
+    // “重复”标签仍紧贴自己的选项（在选项上方且间距小）。
+    final repeatLabel = tester.getRect(find.text('重复'));
+    expect(repeat.top - repeatLabel.bottom, lessThan(10));
+
+    // 展开备注后：备注、时区按自然顺序出现在折叠行下方，不覆盖折叠行。
+    await _tapVisible(tester, toggleFinder);
+    expect(find.byKey(const Key('schedule-notes')), findsOneWidget);
+    // 滚动后折叠行位置会变化，用展开后的实际位置比较。
+    final toggleAfterExpand = tester.getRect(toggleFinder);
+    final notesField = tester.getRect(find.byKey(const Key('schedule-notes')));
+    expect(notesField.top, greaterThanOrEqualTo(toggleAfterExpand.bottom + 8),
+        reason: '展开后字段按自然顺序下移');
+
+    // 折叠回去：折叠行仍在，字段消失。
+    await _tapVisible(tester, toggleFinder);
+    expect(find.byKey(const Key('schedule-notes')), findsNothing);
   });
 }

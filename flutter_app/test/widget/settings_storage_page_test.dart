@@ -246,7 +246,7 @@ void main() {
         find.byKey(const Key('settings-storage-backup-path')),
       );
       final path = field.controller!.text;
-      expect(path, contains('TaskScheduler-backup-'));
+      expect(path, contains('并行谱-backup-'));
       expect(path, endsWith('.json'));
       // 0.07: the long "备份是单个 JSON 文件… 不含 API Key" paragraph was removed. The
       // operation, its path field and its real result message stay.
@@ -749,4 +749,3 @@ void main() {
     });
   });
 }
-

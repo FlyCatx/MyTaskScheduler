@@ -153,14 +153,14 @@ void main() {
     expect(kAppVersionSemver, version);
   });
 
-  testWidgets('6. 标题栏「关于 TaskScheduler」直接打开设置关于页', (tester) async {
+  testWidgets('6. 标题栏「关于 并行谱」直接打开设置关于页', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await pumpShell(tester);
 
     await tester.tap(find.text('应用'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('关于 TaskScheduler'));
+    await tester.tap(find.text('关于 并行谱'));
     await tester.pumpAndSettle();
 
     // 设置窗口打开在“关于”页，并显示当前产品版本。

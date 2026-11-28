@@ -1,4 +1,4 @@
-// 回顾展示层的五种数据状态（只改展示，不改聚合/CSV 空值语义）。
+// 任务 04 验收：回顾展示层的五种数据状态（只改展示，不改聚合/CSV 空值语义）。
 //
 //   1. 无记录：折叠行「暂无执行记录 / 实际 —」，展开区「暂无执行记录」；
 //   2. 范围外有记录：范围投入 0 分钟，实际仍显示已知总量；
@@ -218,6 +218,24 @@ void main() {
     final f = _fixture();
     await _openDialog(tester, service: f.service, tasks: f.tasks);
 
+    // 0.5.1 任务 09：折叠行只突出任务/范围投入/实际/待处理问题；
+    // 基线、偏差、建议剩余移入展开详情（折叠摘要里不再堆指标）。
+    final summary = tester.widget<Text>(
+        find.byKey(const Key('effort-review-summary-task-confirmed')));
+    expect(summary.data, contains('范围投入 30 分钟'));
+    expect(summary.data, contains('实际 0.50 小时'));
+    expect(summary.data, isNot(contains('基线')));
+    expect(summary.data, isNot(contains('建议剩余')));
+    // 汇总行在滚动前断言（SliverList 只构建可见项）。
+    expect(
+      tester.widget<Text>(find.byKey(const Key('effort-review-pending'))).data,
+      '20 分钟（1 段）',
+    );
+    expect(
+      tester.widget<Text>(find.byKey(const Key('effort-review-confirmed'))).data,
+      '1 小时',
+    );
+
     // 1) 无记录：暂无执行记录 + 实际 —，展开区同样写“暂无执行记录”。
     final noRecord = _tileText(tester, 'task-no-record');
     expect(noRecord, contains('暂无执行记录'));
@@ -265,15 +283,20 @@ void main() {
       pendingRecord.map((t) => t.data ?? '').join('\n'),
       contains('待校正 20 分钟'),
     );
-    // 汇总：待校正 20 分钟（1 段），已确认投入 = 30 + 30 = 60 分钟。
-    expect(
-      tester.widget<Text>(find.byKey(const Key('effort-review-pending'))).data,
-      '20 分钟（1 段）',
-    );
-    expect(
-      tester.widget<Text>(find.byKey(const Key('effort-review-confirmed'))).data,
-      '1 小时',
-    );
+    // 展开后详情里才有基线/偏差/建议剩余（折叠时不构建子树，也避免拥挤）。
+    await _expandTask(tester, 'task-confirmed');
+    expect(find.byKey(const Key('effort-review-metrics-task-confirmed')),
+        findsOneWidget);
+    final detailText = tester
+        .widgetList<Text>(find.descendant(
+          of: find.byKey(const Key('effort-review-metrics-task-confirmed')),
+          matching: find.byType(Text),
+        ))
+        .map((t) => t.data ?? '')
+        .join('\n');
+    expect(detailText, contains('基线'));
+    expect(detailText, contains('偏差'));
+    expect(detailText, contains('建议剩余'));
     // 每个任务只出现一次“实际”数值，没有“（不是 0 分钟）”这类解释。
     expect(find.textContaining('不是 0 分钟'), findsNothing);
     expect(find.textContaining('未知 ≠ 0'), findsNothing);

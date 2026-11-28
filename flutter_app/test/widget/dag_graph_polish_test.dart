@@ -3,11 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:taskscheduler_flutter/src/model/display.dart';
 import 'package:taskscheduler_flutter/src/state/task_interaction.dart';
 import 'package:taskscheduler_flutter/src/ui/dag_graph.dart';
+import 'package:taskscheduler_flutter/src/ui/widgets/bezier_ui.dart';
 
 DisplayTask _task(
   String id,
   int level, {
   List<RelatedTask> predecessors = const [],
+  List<RelatedTask> unlocks = const [],
 }) =>
     DisplayTask(
       id: id,
@@ -16,13 +18,17 @@ DisplayTask _task(
       statusText: '可开始',
       level: level,
       predecessors: predecessors,
+      unlocks: unlocks,
       estimateKnown: true,
       estimateHours: 1,
     );
 
 DisplaySnapshot _snapshot() => DisplaySnapshot(
       tasks: [
-        _task('a', 0),
+        _task('a', 0, unlocks: const [
+          RelatedTask(id: 'b', name: 'B'),
+          RelatedTask(id: 'c', name: 'C'),
+        ]),
         _task('b', 1, predecessors: const [RelatedTask(id: 'a', name: 'A')]),
         _task('c', 1, predecessors: const [RelatedTask(id: 'a', name: 'A')]),
         _task('d', 3, predecessors: const [RelatedTask(id: 'c', name: 'C')]),
@@ -37,9 +43,13 @@ Future<TaskInteraction> _pump(WidgetTester tester) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: DagGraphView(
-          snapshot: _snapshot(),
-          interaction: interaction,
+        // 与 AppShell 一样监听 interaction：选中/定位后图表必须重建出高亮。
+        body: AnimatedBuilder(
+          animation: interaction,
+          builder: (context, _) => DagGraphView(
+            snapshot: _snapshot(),
+            interaction: interaction,
+          ),
         ),
       ),
     ),
@@ -140,5 +150,57 @@ void main() {
     expect(controller.value.getRow(1)[3], 45,
         reason: '用户平移后普通 rebuild 不能把图表抢回归中');
   });
-}
 
+  testWidgets('selected neighbours are distinct; locating zooms to readable scale',
+      (tester) async {
+    // 小窗：初始“可读缩览”停在 55%，用于验证邻接高亮在缩览下仍可辨，
+    // 以及“定位当前任务”会把视图放大到可读比例（80%）。
+    await tester.binding.setSurfaceSize(const Size(900, 300));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final interaction = await _pump(tester);
+    final viewer =
+        tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    final initialScale =
+        viewer.transformationController!.value.getRow(0)[0];
+    expect(initialScale, lessThan(0.8), reason: '小窗初始保持整体缩览');
+
+    interaction.selectOnly('a');
+    await tester.pumpAndSettle();
+
+    ShapeDecoration decoOf(String id) {
+      final container = tester.widget<AnimatedContainer>(
+        find.byKey(Key('dag-node-surface-$id')),
+      );
+      return container.decoration! as ShapeDecoration;
+    }
+
+    // a 的后续任务 b/c 用浅色底 + 提亮边框；无关任务 d 保持普通样式。
+    final related = decoOf('b');
+    final unrelated = decoOf('d');
+    expect(related.color, isNot(equals(unrelated.color)),
+        reason: '邻接节点必须与普通节点有可见差别');
+    final relatedBorder =
+        (related.shape as BezierRoundedRectangleBorder).side;
+    final unrelatedBorder =
+        (unrelated.shape as BezierRoundedRectangleBorder).side;
+    expect(relatedBorder.width, greaterThan(unrelatedBorder.width));
+    expect(relatedBorder.color, isNot(equals(unrelatedBorder.color)));
+    expect(decoOf('c').color, related.color, reason: '全部后续任务都高亮');
+    expect(decoOf('a').color, isNot(equals(related.color)),
+        reason: '选中节点仍单独强调');
+
+    // 定位：低于可读比例时放大到 80%，百分比同步，节点仍可见。
+    await tester.tap(find.byTooltip('定位当前任务'));
+    await tester.pumpAndSettle();
+    final located =
+        tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    final locatedScale =
+        located.transformationController!.value.getRow(0)[0];
+    expect(locatedScale, greaterThanOrEqualTo(0.79),
+        reason: '定位当前任务必须让关联任务可读');
+    final label = tester.widget<Text>(find.byKey(const Key('dag-zoom-percent')));
+    expect(label.data, '${(locatedScale * 100).round()}%');
+    expect(find.byKey(const ValueKey('dag-node-a')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

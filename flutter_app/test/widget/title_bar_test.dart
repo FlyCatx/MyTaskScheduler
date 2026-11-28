@@ -111,7 +111,7 @@ void main() {
 
     await tester.tap(find.text('应用'));
     await tester.pumpAndSettle();
-    expect(find.text('关于 TaskScheduler'), findsOneWidget);
+    expect(find.text('关于 并行谱'), findsOneWidget);
     expect(find.text('检查更新…'), findsOneWidget);
     expect(find.text('退出'), findsOneWidget);
     expect(find.textContaining('管理'), findsNothing);
@@ -121,7 +121,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('检查更新…'), findsOneWidget);
 
-    await tester.tap(find.text('关于 TaskScheduler'));
+    await tester.tap(find.text('关于 并行谱'));
     await tester.pumpAndSettle();
     expect(about, 1);
 

@@ -535,6 +535,21 @@ void main() {
       final save =
           tester.widget<TextButton>(find.byKey(const Key('settings-save')));
       expect(save.onPressed, isNotNull, reason: '没有修改时仍应能用保存退出');
+      // 0.5.1 任务 09：应用=次要（留窗）、保存=主操作（关窗），tooltip 说明真实后果。
+      expect(find.byTooltip('保存修改，窗口保持打开'), findsOneWidget);
+      expect(find.byTooltip('保存修改并关闭窗口'), findsOneWidget);
+      final applyStyle = apply.style!;
+      final saveStyle = save.style!;
+      expect(
+        applyStyle.backgroundColor?.resolve(<WidgetState>{}),
+        Colors.transparent,
+        reason: '应用是次要按钮（透明底）',
+      );
+      expect(
+        saveStyle.backgroundColor?.resolve(<WidgetState>{}) == Colors.transparent,
+        isFalse,
+        reason: '保存是主操作（实心底）',
+      );
 
       await tester.tap(find.byKey(const Key('settings-save')));
       await tester.pumpAndSettle();

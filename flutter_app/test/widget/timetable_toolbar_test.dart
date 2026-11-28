@@ -252,12 +252,14 @@ void main() {
     expect(find.byKey(const Key('timetable-undo')), findsNothing);
     await tester.tap(find.byKey(const Key('timetable-more-actions')));
     await tester.pumpAndSettle();
-    final undo = tester
-        .widget<PopupMenuItem<String>>(find.byKey(const Key('timetable-more-undo')));
-    expect(undo.enabled, isFalse, reason: '没有可撤销操作时菜单项也要禁用');
-    final redo = tester
-        .widget<PopupMenuItem<String>>(find.byKey(const Key('timetable-more-redo')));
-    expect(redo.enabled, isFalse);
+    // 0.5.2 任务 02：菜单项改用共享菜单行，禁用项无回调且点击不会关闭菜单。
+    expect(find.byKey(const Key('timetable-more-undo')), findsOneWidget);
+    expect(find.byKey(const Key('timetable-more-redo')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('timetable-more-undo')),
+        warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('bezier-menu-panel')), findsOneWidget,
+        reason: '没有可撤销操作时菜单项禁用，点击不生效也不关闭菜单');
     _expectNoOverflow(tester);
   });
 

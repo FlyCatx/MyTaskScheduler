@@ -77,6 +77,7 @@ void main() {
   Widget host({
     required List<ScheduleOccurrence> occurrences,
     DateTime? month,
+    DateTime? weekStart,
     bool showTaskLayer = false,
     List<ScheduleTaskTime> taskTimes = const <ScheduleTaskTime>[],
     bool showEmpty = false,
@@ -87,7 +88,7 @@ void main() {
     ValueChanged<bool>? onToggleTaskLayer,
     List<ScheduleOccurrence>? monthOccurrences,
   }) {
-    final weekStart = DateTime(2026, 11, 9);
+    final start = weekStart ?? DateTime(2026, 11, 9);
     return MaterialApp(
       theme: buildAppTheme(Brightness.light),
       home: Scaffold(
@@ -95,7 +96,7 @@ void main() {
           width: 1060,
           height: 720,
           child: ScheduleWeekView(
-            weekStart: weekStart,
+            weekStart: start,
             timezoneId: 'Asia/Shanghai',
             occurrences: occurrences,
             monthAnchor: month ?? DateTime(2026, 11),
@@ -256,15 +257,68 @@ void main() {
     expect(find.byKey(const Key('schedule-event-ev-a@2026-11-09')), findsOneWidget);
   });
 
-  testWidgets('空态文案在时间轴中央显示', (tester) async {
+  testWidgets('空态在时间轴顶部用纯文字提示，点击空档仍可预填', (tester) async {
+    DateTime? slotDate;
+    int? slotMinute;
     await tester.pumpWidget(host(
       occurrences: const <ScheduleOccurrence>[],
       showEmpty: true,
       emptyMessage: '没有符合条件的日程',
+      onSelectSlot: (date, minute) {
+        slotDate = date;
+        slotMinute = minute;
+      },
     ));
     await tester.pump();
-    expect(find.byKey(const Key('schedule-week-empty')), findsOneWidget);
+    final empty = find.byKey(const Key('schedule-week-empty'));
+    expect(empty, findsOneWidget);
     expect(find.text('没有符合条件的日程'), findsOneWidget);
+
+    final column = find.byKey(const Key('schedule-day-column-0'));
+    final columnRect = tester.getRect(column);
+    final emptyRect = tester.getRect(empty);
+    // 0.5.1 任务 09：空态放在时间轴顶部、纯文字（不加卡片填充/描边），
+    // 避免看起来像 13:00 的一条事件。
+    expect(emptyRect.top - columnRect.top, lessThan(80));
+    expect(tester.widget<Text>(empty).style?.color, TsColors.textFaint);
+    expect(
+      find.ancestor(of: empty, matching: find.byType(Container)).evaluate().where(
+          (e) => (e.widget as Container).decoration != null),
+      isEmpty,
+      reason: '空态不再套事件样式的卡片',
+    );
+
+    // IgnorePointer：点在这段说明文字上仍穿透到空档，预填时间可用。
+    await tester.tapAt(emptyRect.center);
+    await tester.pump();
+    expect(slotDate, isNotNull);
+    expect(slotMinute, isNotNull);
+    final firstMinute = slotMinute!;
+    expect(firstMinute % 30, 0, reason: '空档按 30 分钟吸附');
+
+    // 同一空态下再点另一列的稍晚时段：预填日期与分钟都随之变化（不是固定 13:00）。
+    final secondColumn =
+        tester.getRect(find.byKey(const Key('schedule-day-column-2')));
+    await tester.tapAt(
+        Offset(secondColumn.center.dx, secondColumn.top + 200));
+    await tester.pump();
+    expect(slotDate?.day, 11, reason: '第 3 列 = 11 月 11 日');
+    expect(slotMinute, isNot(firstMinute));
+    expect(slotMinute! % 30, 0);
+  });
+
+  testWidgets('首末整点标签完整落在时间轴内（不被裁切）', (tester) async {
+    await tester.pumpWidget(host(occurrences: const <ScheduleOccurrence>[]));
+    await tester.pump();
+    final column =
+        tester.getRect(find.byKey(const Key('schedule-day-column-0')));
+    final first = tester.getRect(find.byKey(const Key('schedule-hour-label-8')));
+    final last =
+        tester.getRect(find.byKey(const Key('schedule-hour-label-18')));
+    expect(first.top, greaterThanOrEqualTo(column.top - 1),
+        reason: '首个整点标签贴顶但不越界');
+    expect(last.bottom, lessThanOrEqualTo(column.bottom + 1),
+        reason: '末个整点标签上移一行，底部不被裁切');
   });
 
   testWidgets('点击空档回传日期与分钟；点日期标题区域回到对应周', (tester) async {
@@ -348,5 +402,237 @@ void main() {
     await tester.tap(find.byKey(const Key('schedule-month-next')));
     await tester.pump();
     expect(monthChanged.single.month, 12);
+  });
+
+  // ---------------------------------------------------------- 空状态（任务10）
+
+  ScheduleTaskTime taskBlock({int dayOffset = 0, int start = 9 * 60, int end = 10 * 60}) {
+    final base = DateTime(2026, 11, 9 + dayOffset);
+    final date = '${base.year}-'
+        '${base.month.toString().padLeft(2, '0')}-'
+        '${base.day.toString().padLeft(2, '0')}';
+    return ScheduleTaskTime(
+      taskId: 'task-v-$dayOffset-$start',
+      title: '任务时段',
+      startUtc: _utc(date, start),
+      endUtc: _utc(date, end),
+    );
+  }
+
+  testWidgets('四种可见组合：仅任务/仅日程(含全天跨日)/两者有/两者空', (tester) async {
+    // 1) 仅任务时段：任务层开 → 不显示空提示，任务块可见。
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      taskTimes: <ScheduleTaskTime>[taskBlock()],
+      showTaskLayer: true,
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+    expect(find.text('任务时段'), findsWidgets);
+
+    // 2) 仅任务时段但任务层关 → 显示空提示（任务块不可见）。
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      taskTimes: <ScheduleTaskTime>[taskBlock()],
+      showTaskLayer: false,
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsOneWidget);
+
+    // 3) 仅日程：定时、跨日、全天都算“可见日程”。
+    for (final occurrences in <List<ScheduleOccurrence>>[
+      <ScheduleOccurrence>[
+        _timed(
+          key: scheduleOccurrenceKey('ev-only-timed', '2026-11-10'),
+          date: '2026-11-10',
+          start: 10 * 60,
+          end: 11 * 60,
+        ),
+      ],
+      <ScheduleOccurrence>[
+        _timed(
+          key: scheduleOccurrenceKey('ev-only-cross', '2026-11-10'),
+          date: '2026-11-10',
+          start: 23 * 60,
+          end: 24 * 60 + 60,
+        ),
+      ],
+      <ScheduleOccurrence>[
+        _allDay(
+          key: scheduleOccurrenceKey('ev-only-allday', '2026-11-10'),
+          startDate: '2026-11-10',
+          endDateExclusive: '2026-11-11',
+        ),
+      ],
+    ]) {
+      await tester.pumpWidget(host(
+        occurrences: occurrences,
+        showEmpty: true,
+      ));
+      await tester.pump();
+      expect(find.byKey(const Key('schedule-week-empty')), findsNothing,
+          reason: '任一可见日程（含跨日/全天）存在时必须移除空提示');
+    }
+
+    // 4) 两者都有 → 不显示空提示。
+    await tester.pumpWidget(host(
+      occurrences: <ScheduleOccurrence>[
+        _allDay(
+          key: scheduleOccurrenceKey('ev-both', '2026-11-10'),
+          startDate: '2026-11-10',
+          endDateExclusive: '2026-11-11',
+        ),
+      ],
+      taskTimes: <ScheduleTaskTime>[taskBlock()],
+      showTaskLayer: true,
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+
+    // 5) 两者皆空 → 显示空提示；调用方 showEmpty=false 时不显示。
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsOneWidget);
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      showEmpty: false,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+  });
+
+  testWidgets('只有任务时段的周：连续开关“显示任务时段”立即增减空提示', (tester) async {
+    var showLayer = true;
+    late StateSetter rebuild;
+    await tester.pumpWidget(StatefulBuilder(
+      builder: (context, setState) {
+        rebuild = setState;
+        return host(
+          occurrences: const <ScheduleOccurrence>[],
+          taskTimes: <ScheduleTaskTime>[taskBlock()],
+          showTaskLayer: showLayer,
+          showEmpty: true,
+          onToggleTaskLayer: (value) => setState(() => showLayer = value),
+        );
+      },
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+
+    // 关：空提示出现（任务块隐藏后当前可见数据为空）。
+    rebuild(() => showLayer = false);
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsOneWidget);
+
+    // 再开：提示立即消失，任务块回来。
+    rebuild(() => showLayer = true);
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+    expect(find.text('任务时段'), findsWidgets);
+  });
+
+  testWidgets('切换周/改筛选（换可见数据）/增删日程立即重算，文案随范围变化', (tester) async {
+    // 空周：提示“本周暂无日程”。
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      showEmpty: true,
+      emptyMessage: '本周暂无日程',
+    ));
+    await tester.pump();
+    expect(find.text('本周暂无日程'), findsOneWidget);
+
+    // 新增日程（当前周）：提示立即消失。
+    await tester.pumpWidget(host(
+      occurrences: <ScheduleOccurrence>[
+        _timed(
+          key: scheduleOccurrenceKey('ev-added', '2026-11-10'),
+          date: '2026-11-10',
+          start: 10 * 60,
+          end: 11 * 60,
+        ),
+      ],
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+
+    // 删除后回到空周：提示回来。
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsOneWidget);
+
+    // 切到另一周且筛选到 0 条：文案切换为“没有符合条件的日程”。
+    await tester.pumpWidget(host(
+      weekStart: DateTime(2026, 11, 16),
+      occurrences: const <ScheduleOccurrence>[],
+      showEmpty: true,
+      emptyMessage: '没有符合条件的日程',
+    ));
+    await tester.pump();
+    expect(find.text('没有符合条件的日程'), findsOneWidget);
+    expect(find.text('本周暂无日程'), findsNothing);
+
+    // 切回有可见日程的周：提示消失。
+    await tester.pumpWidget(host(
+      weekStart: DateTime(2026, 11, 16),
+      occurrences: <ScheduleOccurrence>[
+        _allDay(
+          key: scheduleOccurrenceKey('ev-next-week', '2026-11-18'),
+          startDate: '2026-11-18',
+          endDateExclusive: '2026-11-19',
+        ),
+      ],
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+  });
+
+  testWidgets('空提示不遮挡时间刻度/空档点击/任务标题，且只在真空时出现', (tester) async {
+    DateTime? slotDate;
+    int? slotMinute;
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      showEmpty: true,
+      onSelectSlot: (date, minute) {
+        slotDate = date;
+        slotMinute = minute;
+      },
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsOneWidget);
+    // 时间刻度仍完整可见；提示位于时间轴区域，不盖住左侧刻度栏。
+    expect(find.text('08:00'), findsWidgets);
+    final emptyRect = tester.getRect(find.byKey(const Key('schedule-week-empty')));
+    final gridRect = tester.getRect(find.byKey(const Key('schedule-day-column-0')));
+    expect(emptyRect.left, greaterThanOrEqualTo(gridRect.left));
+    // 提示不拦截点击：点空档仍能预填。
+    final column = find.byKey(const Key('schedule-day-column-2'));
+    final rect = tester.getRect(column);
+    await tester.tapAt(Offset(rect.center.dx, rect.top + 100));
+    await tester.pump();
+    expect(slotDate, isNotNull);
+    expect(slotMinute, isNotNull);
+
+    // 有可见任务时段时提示必须消失，任务标题不被叠字。
+    await tester.pumpWidget(host(
+      occurrences: const <ScheduleOccurrence>[],
+      taskTimes: <ScheduleTaskTime>[taskBlock()],
+      showTaskLayer: true,
+      showEmpty: true,
+    ));
+    await tester.pump();
+    expect(find.byKey(const Key('schedule-week-empty')), findsNothing);
+    expect(find.text('任务时段'), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 }

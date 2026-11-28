@@ -1,11 +1,11 @@
-// 任务详情浮窗布局：
+// 任务 01 验收：
 //   * 短内容按内容自然收紧（远小于 480）；长内容卡高 ≤480 且只滚正文；
 //   * 固定标题/关闭 + 固定已有操作区（executionSection 底栏）在正文滚动时不动；
 //   * 定位算法：首行/上半区向下展开，末行/下半区先整卡平移进视口再收缩可用高度；
 //     高度上限 = min(480, 可用高度)；水平方向仍优先放右侧、放不下换左侧。
 //
 // 这些是 widget/纯函数测试；桌面实机（窗口缩放、125%/150% 系统缩放）仍需人工
-// 截图核对。
+// 截图核对（见交接回报的“人工验证”）。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +36,8 @@ TaskDetailCard _card(
   DisplayTask task, {
   double maxHeight = kTaskDetailMaxHeight,
   Widget? executionSection,
+  Widget? executionStats,
+  String? groupName,
 }) {
   return TaskDetailCard(
     task: task,
@@ -43,6 +45,8 @@ TaskDetailCard _card(
     maxHeight: maxHeight,
     pinned: true,
     executionSection: executionSection,
+    executionStats: executionStats,
+    groupName: groupName,
   );
 }
 
@@ -82,6 +86,52 @@ ScrollableState _bodyScroll(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('详情显示所属大任务：组名/未分组可见，无分组数据时不显示；长名省略',
+      (tester) async {
+    final interaction = TaskInteraction()..detailTaskId = 'short'..pinned = true;
+    addTearDown(interaction.dispose);
+    await _pumpCard(
+      tester,
+      _card(interaction, _shortTask(), groupName: '上线准备'),
+    );
+    expect(find.byKey(const Key('task-detail-group')), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('task-detail-group'))).data,
+      '上线准备',
+    );
+    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+
+    // 未分组显式显示，便于用户确认归属为空。
+    await _pumpCard(
+      tester,
+      _card(interaction, _shortTask(), groupName: '未分组'),
+    );
+    expect(
+      tester.widget<Text>(find.byKey(const Key('task-detail-group'))).data,
+      '未分组',
+    );
+
+    // 旧数据/无分组功能：不显示该行（不伪造“未分组”）。
+    await _pumpCard(tester, _card(interaction, _shortTask()));
+    expect(find.byKey(const Key('task-detail-group')), findsNothing);
+
+    // 长组名：单行省略，不撑破卡片；tooltip 保留全名。
+    final longName = '这是一个非常长的用户自定义大任务名称' * 4;
+    await _pumpCard(
+      tester,
+      _card(interaction, _shortTask(), groupName: longName),
+    );
+    final groupText =
+        tester.widget<Text>(find.byKey(const Key('task-detail-group')));
+    expect(groupText.maxLines, 1);
+    expect(groupText.overflow, TextOverflow.ellipsis);
+    expect(find.byTooltip(longName), findsOneWidget);
+    expect(tester.getRect(find.byKey(const Key('task-detail-group'))).right,
+        lessThanOrEqualTo(
+            tester.getRect(find.byType(TaskDetailCard)).right + 0.5));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('短任务：卡片高度按内容自然收紧，远小于 480 上限', (tester) async {
     final interaction = TaskInteraction()..detailTaskId = 'short'..pinned = true;
     addTearDown(interaction.dispose);
@@ -159,6 +209,132 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('执行与实际耗时在正文滚动区，操作按钮固定在底栏', (tester) async {
+    final interaction = TaskInteraction()..detailTaskId = 'long'..pinned = true;
+    addTearDown(interaction.dispose);
+    await _pumpCard(
+      tester,
+      _card(
+        interaction,
+        _longTask(),
+        maxHeight: 320,
+        executionStats: const Text(
+          '实际 1.00 小时',
+          key: Key('detail-stats-line'),
+          style: TextStyle(fontSize: 12),
+        ),
+        executionSection: _actionFooter(),
+      ),
+    );
+    // 文字区位于可滚动正文内（与步骤共用同一个滚动区）。
+    expect(
+      find.ancestor(
+        of: find.byKey(const Key('detail-stats-line')),
+        matching: find.byKey(const Key('task-detail-body')),
+      ),
+      findsOneWidget,
+    );
+    // 操作按钮在固定底栏，不在正文滚动区。
+    expect(
+      find.ancestor(
+        of: find.byKey(const Key('detail-exec-action')),
+        matching: find.byKey(const Key('task-detail-body')),
+      ),
+      findsNothing,
+    );
+    final actionBefore =
+        tester.getRect(find.byKey(const Key('detail-exec-action')));
+    final statsBefore =
+        tester.getRect(find.byKey(const Key('detail-stats-line')));
+    await tester.drag(
+      find.byKey(const Key('task-detail-body')),
+      const Offset(0, -2000),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byKey(const Key('detail-exec-action'))),
+        actionBefore,
+        reason: '操作按钮固定，不随正文滚动');
+    expect(tester.getRect(find.byKey(const Key('detail-stats-line'))),
+        isNot(statsBefore),
+        reason: '执行与实际耗时文字跟随正文滚动');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('短内容不产生滚动：内容未超出剩余高度时不滚正文', (tester) async {
+    final interaction = TaskInteraction()..detailTaskId = 'short'..pinned = true;
+    addTearDown(interaction.dispose);
+    await _pumpCard(
+      tester,
+      _card(
+        interaction,
+        _shortTask(),
+        executionStats:
+            const Text('实际 0 分钟', style: TextStyle(fontSize: 12)),
+        executionSection: _actionFooter(),
+      ),
+    );
+    final scroll = _bodyScroll(tester);
+    expect(scroll.position.maxScrollExtent, 0,
+        reason: '短内容按自然高度展开，不滚动');
+    expect(
+      tester.getSize(find.byType(TaskDetailCard)).height,
+      lessThan(kTaskDetailMaxHeight),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('长标题换行，头部仍固定、关闭键可达', (tester) async {
+    final interaction = TaskInteraction()..detailTaskId = 'long'..pinned = true;
+    addTearDown(interaction.dispose);
+    final task = DisplayTask(
+      id: 'long',
+      name: '一个非常长的任务标题' * 6,
+      status: 'ready',
+      statusText: '可开始',
+      steps: [for (var i = 0; i < 30; i++) '步骤 $i：' * 4],
+    );
+    await _pumpCard(
+      tester,
+      _card(interaction, task, maxHeight: 360, executionSection: _actionFooter()),
+    );
+    final title = tester.widget<Text>(find.text(task.name));
+    expect(title.maxLines, isNull, reason: '长标题允许换行，不截断');
+    expect(tester.getRect(find.text(task.name)).height, greaterThan(20));
+    final card = tester.getRect(find.byType(TaskDetailCard));
+    final close = tester.getRect(find.byIcon(Icons.close));
+    expect(card.contains(close.center), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切换任务后正文从起点显示（不沿用上一个任务的滚动位置）', (tester) async {
+    final interaction = TaskInteraction()..detailTaskId = 'long'..pinned = true;
+    addTearDown(interaction.dispose);
+    await _pumpCard(
+      tester,
+      _card(interaction, _longTask(), maxHeight: 320),
+    );
+    final scroll = _bodyScroll(tester);
+    expect(scroll.position.maxScrollExtent, greaterThan(0));
+    scroll.position.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, greaterThan(0));
+
+    // 同一个交互/同一位置切换成另一个任务。
+    interaction.detailTaskId = 'long2';
+    final next = DisplayTask(
+      id: 'long2',
+      name: '第二个长任务',
+      status: 'ready',
+      statusText: '可开始',
+      steps: [for (var i = 0; i < 30; i++) '新任务步骤 $i：' * 4],
+    );
+    await _pumpCard(tester, _card(interaction, next, maxHeight: 320));
+    final nextScroll = _bodyScroll(tester);
+    expect(nextScroll.position.pixels, 0, reason: '切换任务后正文回到起点');
+    expect(find.textContaining('新任务步骤 0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('浮窗定位算法 computeDetailPopupGeometry', () {
     test('首行/上半区：向下展开，高度取 min(480, 可用高度)', () {
       final geo = computeDetailPopupGeometry(
@@ -173,15 +349,15 @@ void main() {
       expect(geo.left + geo.width, lessThanOrEqualTo(900));
     });
 
-    test('末行/下半区：先整卡平移进视口（底边对齐行底），再收缩可用高度', () {
+    test('末行/下半区：下方不足先尝试上方（底边贴行顶），整卡不越出工作区', () {
       final geo = computeDetailPopupGeometry(
         viewport: const Size(900, 700),
         anchor: const Rect.fromLTWH(300, 620, 200, 60),
       );
       expect(geo.top, isNull);
-      expect(geo.bottom, 12, reason: '卡片底边贴任务行底边 +8，整卡进入视口');
+      expect(geo.bottom, 88, reason: '卡片底边贴任务行顶边，整卡在工作区内');
       expect(geo.maxHeight, 480);
-      // 卡片完整在视口内：底边 700-12=688，高度 480 → 顶边 208 > headerZone。
+      // 卡片完整在视口内：底边 700-88=612，高度 480 → 顶边 132 > headerZone。
       expect(700 - geo.bottom! - geo.maxHeight, greaterThanOrEqualTo(52));
     });
 
@@ -201,7 +377,7 @@ void main() {
         anchor: null,
       );
       expect(geo.top, kTaskDetailHeaderZone);
-      expect(geo.maxHeight, 340);
+      expect(geo.maxHeight, 332);
       expect(geo.left, 900 - geo.width - 16);
     });
 
@@ -212,6 +388,26 @@ void main() {
       );
       expect(geo.left, greaterThanOrEqualTo(8));
       expect(geo.left + geo.width, lessThanOrEqualTo(700 - 8));
+    });
+
+    test('中间行的下方空间够可读高度时仍优先向下展开', () {
+      final geo = computeDetailPopupGeometry(
+        viewport: const Size(900, 700),
+        anchor: const Rect.fromLTWH(300, 300, 200, 60),
+      );
+      expect(geo.top, 292);
+      expect(geo.bottom, isNull);
+      expect(geo.maxHeight, 400);
+    });
+
+    test('上下都不足（极矮工作区）：平移进边界并收缩，正文滚动', () {
+      final geo = computeDetailPopupGeometry(
+        viewport: const Size(900, 200),
+        anchor: const Rect.fromLTWH(300, 150, 200, 40),
+      );
+      expect(geo.top, kTaskDetailHeaderZone);
+      expect(geo.maxHeight, lessThanOrEqualTo(200 - kTaskDetailHeaderZone - 8));
+      expect(geo.maxHeight, greaterThanOrEqualTo(80));
     });
   });
 }

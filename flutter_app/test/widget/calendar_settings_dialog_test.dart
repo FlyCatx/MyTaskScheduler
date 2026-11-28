@@ -85,11 +85,12 @@ Future<void> _open(
   WidgetTester tester, {
   CalendarProposalSource? source,
   CalendarSettings? settings,
+  Size size = const Size(1100, 900),
 }) async {
   tester.view.devicePixelRatio = 1.0;
-  tester.view.physicalSize = const Size(1100, 900);
+  tester.view.physicalSize = size;
   addTearDown(tester.view.reset);
-  await tester.binding.setSurfaceSize(const Size(1100, 900));
+  await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   TsColors.apply(Brightness.light);
   addTearDown(() => TsColors.apply(Brightness.light));
@@ -131,12 +132,16 @@ void main() {
   setUp(() => lastResult = null);
 
   group('图 1：时间输入与按钮', () {
-    testWidgets('删除两条指定说明，保留时区实际值与合计', (tester) async {
+    testWidgets('删除两条指定说明，保留可读时区与合计', (tester) async {
       await _open(tester);
       expect(find.textContaining('每周规则按此偏移的本地墙钟时间解释'), findsNothing);
       expect(find.textContaining('空白的星期表示不可用'), findsNothing);
-      // 时区的实际值仍然显示，可用合计仍然显示。
-      expect(find.textContaining('时区：Asia/Shanghai'), findsOneWidget);
+      // 08：分钟偏移变成可读时区（地区 + 固定偏移），分钟值仍可见可改。
+      final readable = tester.widget<Text>(
+        find.byKey(const Key('calendar-timezone-readable')),
+      );
+      expect(readable.data, contains('UTC+08:00'));
+      expect(find.byKey(const Key('calendar-offset')), findsOneWidget);
       expect(find.byKey(const Key('calendar-weekly-total')), findsOneWidget);
     });
 
@@ -200,6 +205,219 @@ void main() {
     });
   });
 
+  group('08 可用时间：时区与每天独立时段', () {
+    testWidgets('可读时区可选；选择地区后提交固定分钟偏移，旧值不被静默改写',
+        (tester) async {
+      await _open(tester);
+      // 打开即显示可读时区；未操作时保存提交的仍是旧偏移。
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('calendar-timezone-readable')))
+            .data,
+        contains('UTC+08:00'),
+      );
+      await _reveal(tester, find.byKey(const Key('calendar-settings-save')));
+      await tester.tap(find.byKey(const Key('calendar-settings-save')));
+      await tester.pumpAndSettle();
+      expect(lastResult!.settings.timezoneOffsetMinutes, 480,
+          reason: '未选择时区时不能静默改写老数据的固定偏移');
+
+      await _open(tester);
+      await tester.tap(find.byKey(const Key('calendar-timezone-pick')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('schedule-timezone-picker')), findsOneWidget);
+      await tester.enterText(
+          find.byKey(const Key('schedule-timezone-search')), '伦敦');
+      await tester.pumpAndSettle();
+      await tester.tap(
+          find.byKey(const Key('schedule-timezone-option-Europe/London')));
+      await tester.pumpAndSettle();
+      // 2026-10-19 伦敦仍在夏令时：按打开时刻换算为 UTC+01:00（不是 0）。
+      final readable = tester
+          .widget<Text>(find.byKey(const Key('calendar-timezone-readable')))
+          .data!;
+      expect(readable, contains('伦敦'));
+      expect(readable, contains('UTC+01:00'));
+      await _reveal(tester, find.byKey(const Key('calendar-settings-save')));
+      await tester.tap(find.byKey(const Key('calendar-settings-save')));
+      await tester.pumpAndSettle();
+      expect(lastResult!.settings.timezoneId, 'Europe/London');
+      expect(lastResult!.settings.timezoneOffsetMinutes, 60);
+    });
+
+    testWidgets('七天各自编辑：合计按有效数据计算，清空一天即该天不可用',
+        (tester) async {
+      await _open(tester);
+      for (var d = 1; d <= 7; d++) {
+        await tester.enterText(
+            find.byKey(Key('calendar-weekday-$d')), '08:00-12:00,14:00-18:00');
+      }
+      await tester.pump();
+      String total() => tester
+          .widget<Text>(find.byKey(const Key('calendar-weekly-total')))
+          .data!;
+      expect(total(), contains('3360 分钟'));
+      expect(total(), contains('56.0 小时'));
+
+      // 单独清空周三：只影响该天，合计减 8 小时。
+      await _reveal(tester, find.byKey(const Key('calendar-weekday-clear-3')));
+      await tester.tap(find.byKey(const Key('calendar-weekday-clear-3')));
+      await tester.pump();
+      expect(total(), contains('2880 分钟'));
+      expect(total(), contains('48.0 小时'));
+
+      // 单独改周一为 4 小时：其它天不受影响。
+      await tester.enterText(
+          find.byKey(const Key('calendar-weekday-1')), '09:00-13:00');
+      await tester.pump();
+      expect(total(), contains('2640 分钟'));
+      await tester.tap(find.byKey(const Key('calendar-settings-save')));
+      await tester.pumpAndSettle();
+      final weekly = lastResult!.settings.weekly;
+      expect(weekly.forWeekday(1), hasLength(1));
+      expect(weekly.forWeekday(3), isEmpty);
+      expect(weekly.forWeekday(2), hasLength(2));
+    });
+
+    testWidgets('非法时段阻止保存并定位到具体星期；重叠时段按既有语义合并',
+        (tester) async {
+      await _open(tester);
+      await tester.enterText(
+          find.byKey(const Key('calendar-weekday-3')), '10:00-12:00, 25:00-26:00');
+      await tester.tap(find.byKey(const Key('calendar-settings-save')));
+      await tester.pumpAndSettle();
+      expect(lastResult, isNull);
+      // 错误条明确指出是哪一天；输入框同级出现错误图标（红色下边框）。
+      final error = tester
+          .widget<Text>(find.byKey(const Key('calendar-settings-error')))
+          .data!;
+      expect(error, contains('周三'));
+      expect(error, contains('每周可用时间有误'));
+      expect(find.byIcon(Icons.error_outline), findsWidgets);
+      // 改对后错误清除、可以保存；重叠/相接的时段按既有语义合并为一段。
+      await tester.enterText(
+          find.byKey(const Key('calendar-weekday-3')), '10:00-12:00, 11:00-13:00');
+      await tester.pump();
+      expect(find.byIcon(Icons.error_outline), findsNothing,
+          reason: '编辑该天后错误态立即清除');
+      await tester.tap(find.byKey(const Key('calendar-settings-save')));
+      await tester.pumpAndSettle();
+      expect(lastResult, isNotNull);
+      final merged = lastResult!.settings.weekly.forWeekday(3);
+      expect(merged, hasLength(1));
+      expect(merged.single.startMinute, 600);
+      expect(merged.single.endMinute, 780);
+    });
+
+    testWidgets('应用提交并留窗，保存提交后关闭；按钮提示与实际后果一致',
+        (tester) async {
+      await _open(tester);
+      await _reveal(tester, find.byKey(const Key('calendar-settings-apply')));
+      await tester.tap(find.byKey(const Key('calendar-settings-apply')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('calendar-settings-apply')), findsOneWidget,
+          reason: '应用后窗口保持打开，可继续微调');
+      expect(find.textContaining('窗口保持打开'), findsWidgets,
+          reason: '状态文字如实说明应用后留窗');
+      await tester.tap(find.byKey(const Key('calendar-settings-save')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('calendar-settings-apply')), findsNothing,
+          reason: '保存并重新安排后窗口关闭');
+      expect(lastResult, isNotNull);
+    });
+  });
+
+  group('0.5.2 任务 05：表单清理与控件等高', () {
+    testWidgets('删除固定偏移下方的地区换算/夏令时说明，字段仍可编辑',
+        (tester) async {
+      await _open(tester);
+      // 图 5 红框说明整段消失（含它占用的空白）。
+      expect(find.textContaining('选择地区只换算一次'), findsNothing);
+      expect(find.textContaining('不随夏令时变化'), findsNothing);
+      expect(find.textContaining('排程按此固定偏移计算'), findsNothing);
+      // 地区选择器与固定偏移数值仍可编辑。
+      expect(find.byKey(const Key('calendar-timezone-pick')), findsOneWidget);
+      final offset = tester.widget<TextField>(
+          find.byKey(const Key('calendar-offset')));
+      expect(offset.enabled, isNot(false));
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('calendar-timezone-readable')))
+            .data,
+        contains('UTC+08:00'),
+      );
+    });
+
+    testWidgets('占用行名称/类型/星期/日期四个控件外框等高、上下缘对齐、文字居中',
+        (tester) async {
+      await _open(tester);
+      await _reveal(tester, find.byKey(const Key('calendar-add-occupancy')));
+      await tester.tap(find.byKey(const Key('calendar-add-occupancy')));
+      await tester.pumpAndSettle();
+      final keys = <String>[
+        'calendar-occupancy-title-1',
+        'calendar-occupancy-kind-1',
+        'calendar-occupancy-weekday-1',
+        'calendar-occupancy-date-1',
+      ];
+      final rects = <Rect>[
+        for (final key in keys) tester.getRect(find.byKey(Key(key))),
+      ];
+      for (final rect in rects) {
+        expect(rect.height, closeTo(38, 0.6),
+            reason: '四个控件使用统一可见外框高度');
+      }
+      for (final rect in rects.skip(1)) {
+        expect(rect.top, closeTo(rects.first.top, 0.6),
+            reason: '同一行上下缘必须平齐');
+        expect(rect.bottom, closeTo(rects.first.bottom, 0.6));
+      }
+      // 四个控件都有可见外框（不是仅下划线）。
+      // 文本字段用 OutlineInputBorder；类型/星期已迁移到共享菜单选择框
+      // （0.5.2 任务 02），外框由 _SelectVisual 的 ShapeDecoration 绘制。
+      for (final key in keys.take(2)) {
+        final widget = tester.widget(find.byKey(Key(key)));
+        if (widget is TextField) {
+          expect(widget.decoration?.border, isA<OutlineInputBorder>(),
+              reason: '$key 必须有可见外框');
+        } else {
+          final container = tester.widget<Container>(find
+              .descendant(
+                  of: find.byKey(Key(key)), matching: find.byType(Container))
+              .first);
+          final decoration = container.decoration! as ShapeDecoration;
+          final side =
+              (decoration.shape as BezierRoundedRectangleBorder).side;
+          expect(side.style, isNot(BorderStyle.none),
+              reason: '$key 必须有可见外框');
+        }
+      }
+      // 文字垂直居中：输入框内容区上下对称（由 contentPadding 决定）。
+      final titleField = tester.widget<TextField>(
+          find.byKey(const Key('calendar-occupancy-title-1')));
+      expect(titleField.textAlignVertical, TextAlignVertical.center);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('窄窗下占用行按既有响应式换行、四控件仍可编辑且不溢出',
+        (tester) async {
+      await _open(tester, size: const Size(520, 900));
+      await _reveal(tester, find.byKey(const Key('calendar-add-occupancy')));
+      await tester.tap(find.byKey(const Key('calendar-add-occupancy')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      for (final key in <String>[
+        'calendar-occupancy-title-1',
+        'calendar-occupancy-kind-1',
+        'calendar-occupancy-weekday-1',
+        'calendar-occupancy-date-1',
+      ]) {
+        expect(find.byKey(Key(key)), findsOneWidget);
+        expect(tester.getSize(find.byKey(Key(key))).height, closeTo(38, 0.6));
+      }
+    });
+  });
+
   group('图 3：滚动条与操作区', () {
     testWidgets('滚动内容为滚动条留出右侧空间', (tester) async {
       await _open(tester);
@@ -212,6 +430,8 @@ void main() {
       final padding = scroll.padding! as EdgeInsets;
       expect(padding.right, greaterThanOrEqualTo(16),
           reason: '滚动条不能盖住删除按钮/复选框');
+      expect(padding.top, greaterThanOrEqualTo(6),
+          reason: '顶部留白避免浮动的输入标签被头部裁掉');
       final scrollbar =
           tester.widget<Scrollbar>(find.byType(Scrollbar).first);
       expect(scrollbar.thumbVisibility, isTrue);
@@ -379,15 +599,20 @@ void main() {
       expect(calls, 1);
     });
 
-    testWidgets('没有材料时给出说明而不是可点的按钮', (tester) async {
+    testWidgets('没有材料时不再显示整行说明，但仍不给出可点的识别按钮',
+        (tester) async {
       await _open(
         tester,
         source: const CalendarProposalSource(
-          blockedReason: '还没有可识别的材料',
+          blockedReason: '还没有可识别的材料：先在输入框粘贴材料，或添加课程表/活动安排文件。',
           request: _neverRequest,
         ),
       );
-      expect(find.textContaining('还没有可识别的材料'), findsOneWidget);
+      // 0.5.2 任务 05：图 6 红框的说明整行删除；识别流程的状态行与校验仍在。
+      expect(find.textContaining('还没有可识别的材料'), findsNothing);
+      expect(find.byKey(const Key('calendar-proposals')), findsOneWidget);
+      expect(find.byKey(const Key('calendar-proposal-status')), findsOneWidget);
+      expect(find.text('还没有识别结果'), findsOneWidget);
       expect(find.byKey(const Key('calendar-proposal-retry')), findsNothing);
     });
   });

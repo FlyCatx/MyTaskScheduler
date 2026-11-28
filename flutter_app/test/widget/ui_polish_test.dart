@@ -118,23 +118,19 @@ void main() {
       expect(find.text('意见反馈'), findsOneWidget);
       expect(find.text('退出登录'), findsOneWidget);
 
-      // The two inert entries are not interactive: their rows are wrapped in an
-      // IgnorePointer so they cannot be tapped or hovered at all.
+      // The two inert entries are not interactive: 共享菜单的禁用行无回调，点击既不
+      // 关闭菜单也不触发任何动作。
       for (final label in ['意见反馈', '退出登录']) {
-        final guard = find.ancestor(
-          of: find.text(label),
-          matching: find.byType(IgnorePointer),
-        );
-        expect(guard, findsWidgets, reason: '「$label」应被 IgnorePointer 包裹（无交互）');
-        final row = tester.widget<IgnorePointer>(guard.first);
-        expect(row.ignoring, isTrue);
+        await tester.tap(find.text(label), warnIfMissed: false);
+        await tester.pump();
+        expect(find.byKey(const Key('bezier-menu-panel')), findsOneWidget,
+            reason: '「$label」不可交互，点击不应关闭菜单');
       }
-      // 设置 stays clickable.
-      final settingsGuard = find.ancestor(
-        of: find.text('设置').last,
-        matching: find.byType(IgnorePointer),
-      );
-      expect(settingsGuard, findsNothing, reason: '「设置」必须可点击');
+      // 设置 stays clickable: 点击后打开设置窗口。
+      await tester.tap(find.text('设置').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsDialog), findsOneWidget,
+          reason: '「设置」必须可点击');
     });
 
     testWidgets('settings dialog is centred with a complete rail and an 关于 page',
