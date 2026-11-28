@@ -68,7 +68,7 @@ void main() {
             _wrap(ExecutionStatusStrip(controller: second!.timer)));
         await tester.pump();
         expect(find.byIcon(Icons.lock_outline), findsOneWidget);
-        expect(find.textContaining('另一个 TaskScheduler 实例'), findsOneWidget);
+        expect(find.textContaining('另一个 并行谱 实例'), findsOneWidget);
       } finally {
         await tester.runAsync(() async {
           await second?.close();
