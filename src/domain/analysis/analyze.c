@@ -410,7 +410,7 @@ int ts_analyze_run_ex(const TsConfig *cfg,
             /*
              * 响应已完整到达，但用户在等待期间已经取消：不再解析、不采纳为成功结果。
              * 取消是终态；否则“接收完成 → 结果提交”这段窗口里的取消会被忽略，
-             * 结果仍可能覆盖已有计划（审查报告 P2）。
+             * 结果仍可能覆盖已有计划。
              */
             if (ts_cancel_should_stop(cancel, generation)) {
                 set_error(out, TS_MODEL_ERR_CANCELLED, "已取消本次分析（结果到达时已取消，未采纳）");
@@ -495,4 +495,3 @@ done:
     ts_free(timezone);
     return rc;
 }
-
