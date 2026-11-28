@@ -8,8 +8,9 @@ import 'package:flutter/material.dart';
 import '../../model/settings.dart';
 import '../../state/settings_controller.dart';
 import '../../state/time_ranges.dart';
-import '../widgets/bezier_ui.dart';
 import '../theme.dart';
+import '../widgets/bezier_menu.dart';
+import '../widgets/bezier_ui.dart';
 import 'settings_widgets.dart';
 
 class SettingsGeneralPage extends StatelessWidget {
@@ -162,24 +163,26 @@ class SettingsGeneralPage extends StatelessWidget {
                   SettingsTile(
                     leading: Icons.view_week_outlined,
                     title: '每周第一天',
-                    trailing: DropdownButton<int>(
+                    // 0.5.2 任务 02：设置页下拉改用共享菜单选择框。
+                    trailing: BezierMenuSelect<int>(
                       key: const Key('settings-week-starts-on'),
-                      value: prefs.weekStartsOn,
-                      underline: const SizedBox.shrink(),
-                      style: TextStyle(
-                          fontSize: 12, color: TsColors.textPrimary),
-                      items: [
+                      label: _weekdayLabel(prefs.weekStartsOn),
+                      width: 110,
+                      height: 28,
+                      radius: 7,
+                      fontSize: 12,
+                      paddingH: 8,
+                      menuWidth: 130,
+                      items: <BezierMenuItem<int>>[
                         for (var d = 1; d <= 7; d++)
-                          DropdownMenuItem(
+                          BezierMenuItem(
                             value: d,
-                            child: Text(_weekdayLabel(d)),
+                            label: _weekdayLabel(d),
+                            selected: d == prefs.weekStartsOn,
                           ),
                       ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          update(prefs.copyWith(weekStartsOn: value));
-                        }
-                      },
+                      onSelected: (value) => update(
+                          prefs.copyWith(weekStartsOn: value)),
                     ),
                   ),
                   const SettingsCardDivider(),

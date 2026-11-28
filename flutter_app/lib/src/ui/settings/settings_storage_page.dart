@@ -303,7 +303,7 @@ class _SettingsStoragePageState extends State<SettingsStoragePage> {
     return inferStorageSource(_rootPath);
   }
 
-  /// 默认备份名：`文档\TaskScheduler-backup-YYYYMMDD-HHmm.json`。
+  /// 默认备份名：`文档\并行谱-backup-YYYYMMDD-HHmm.json`。
   String _defaultBackupPath() {
     final env = Platform.environment;
     final profile = (env['USERPROFILE'] ?? '').trim();
@@ -315,7 +315,8 @@ class _SettingsStoragePageState extends State<SettingsStoragePage> {
     String two(int value) => value.toString().padLeft(2, '0');
     final stamp = '${now.year}${two(now.month)}${two(now.day)}'
         '-${two(now.hour)}${two(now.minute)}';
-    return '$base${separator}TaskScheduler-backup-$stamp.json';
+    final backupName = '并行谱-backup-$stamp.json';
+    return '$base$separator$backupName';
   }
 
   // -------------------------------------------------------------- directory

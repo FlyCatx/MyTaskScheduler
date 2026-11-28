@@ -2,13 +2,13 @@
 //
 // 与 settings_dialog 的契约：构造函数固定为
 // `SettingsExternalCalendarPage({service, timezoneId, currentConversationTitle, onChanged})`
-// （T-B 负责在设置窗口挂载并传参；本页不修改 settings_dialog.dart）。
+// （由设置窗口挂载并传参；本页不修改 settings_dialog.dart）。
 //
 // 页面只管理「来源」这一层：新建导入、更新（重新选文件）、改名、启用/停用、删除。
 // 外部日历是只读输入：这里不会写手工时间表；删除只移除外部来源自己的快照。
 // 每个动作都显示真实结果，失败时保留原数据并给出原因，不假装成功。
 //
-// 纵向滚动由外层的 SettingsPageViewport（T-B）负责，本页不自带 ScrollView。
+// 纵向滚动由外层的 SettingsPageViewport 负责，本页不自带 ScrollView。
 
 import 'package:flutter/material.dart';
 

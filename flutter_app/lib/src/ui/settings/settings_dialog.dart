@@ -123,7 +123,7 @@ class SettingsDialog extends StatefulWidget {
   final String? storageSource;
   final bool? storageMemoryOnly;
 
-  /// 外部日历服务（T-C）。可空：空时「外部日历」页显示服务不可用的明确说明。
+  /// 外部日历服务。可空：空时「外部日历」页显示服务不可用的明确说明。
   final ExternalCalendarService? externalCalendar;
 
   /// 规划时区（「外部日历」页展示/导入使用），默认 `Asia/Shanghai`。
@@ -457,7 +457,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
     };
   }
 
-  /// 「外部日历」页（T-E 实现）。service 为空时显示明确说明，而不是崩溃。
+  /// 「外部日历」页。service 为空时显示明确说明，而不是崩溃。
   Widget _externalCalendarPage() {
     final service = widget.externalCalendar;
     if (service == null) {
@@ -541,33 +541,42 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 ],
               ),
             ),
-          // All three buttons share one height and one radius. Their labels are centred
-          // by the button style itself; a `Center` child would make each button expand
-          // to the full row width and break the group.
+          // 三个按钮同一几何，但角色分明：取消=轻量、应用=次要描边（保存并留在本页）、
+          // 保存=主操作（保存并关闭）。两个实心按钮并排会让“留窗/关窗”难以分辨
+          //（0.5.1 任务 09 设置页动作差异）。
           SizedBox(
             height: TsSizes.buttonHeight,
             child: TsButtonRow(
               children: [
-                TextButton(
-                  key: const Key('settings-cancel'),
-                  onPressed: saving ? null : _requestClose,
-                  style: TsButtons.outline(),
-                  child: const Text('取消'),
+                Tooltip(
+                  message: '关闭设置窗口；有未保存修改时会先确认',
+                  child: TextButton(
+                    key: const Key('settings-cancel'),
+                    onPressed: saving ? null : _requestClose,
+                    style: TsButtons.inline(),
+                    child: const Text('取消'),
+                  ),
                 ),
-                TextButton(
-                  key: const Key('settings-apply'),
-                  // Nothing to apply → disabled (not a no-op that looks like it worked).
-                  onPressed: (!dirty || saving) ? null : _apply,
-                  style: TsButtons.solid(),
-                  child: Text(saving ? '正在保存…' : '应用'),
+                Tooltip(
+                  message: '保存修改，窗口保持打开',
+                  child: TextButton(
+                    key: const Key('settings-apply'),
+                    // Nothing to apply → disabled (not a no-op that looks like it worked).
+                    onPressed: (!dirty || saving) ? null : _apply,
+                    style: TsButtons.outline(),
+                    child: Text(saving ? '正在保存…' : '应用'),
+                  ),
                 ),
-                TextButton(
-                  key: const Key('settings-save'),
-                  // With no changes 保存 still closes — an untouched 账户安全 page must
-                  // never be impossible to leave with the 保存 button.
-                  onPressed: saving ? null : _saveAndClose,
-                  style: TsButtons.solid(),
-                  child: Text(saving ? '正在保存…' : '保存'),
+                Tooltip(
+                  message: '保存修改并关闭窗口',
+                  child: TextButton(
+                    key: const Key('settings-save'),
+                    // With no changes 保存 still closes — an untouched 账户安全 page must
+                    // never be impossible to leave with the 保存 button.
+                    onPressed: saving ? null : _saveAndClose,
+                    style: TsButtons.solid(),
+                    child: Text(saving ? '正在保存…' : '保存'),
+                  ),
                 ),
               ],
             ),
@@ -687,7 +696,7 @@ class _UnsavedChangesDialog extends StatelessWidget {
 
 /// 「外部日历」页在 service 为空时的降级内容（0.2.2 / R2）。
 ///
-/// 真实页面由 T-E 的 `settings_external_calendar_page.dart` 提供；这里只负责“服务不可
+/// 真实页面由 `settings_external_calendar_page.dart` 提供；这里只负责“服务不可
 /// 用”的明确说明：不假装功能可用，也不会崩溃。正常运行时 `showSettingsDialog` 总会
 /// 传入 `AppController.externalCalendar`，所以只有独立构造 SettingsDialog 的测试/宿主
 /// 才会看到这一页。
