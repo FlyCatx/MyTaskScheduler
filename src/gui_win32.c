@@ -16,6 +16,7 @@
 #include <commdlg.h>
 
 #include "gui_win32.h"
+#include "app_resources.h"
 #include "controller.h"
 #include "export.h"
 #include "plan.h"
@@ -143,7 +144,7 @@ static void MessageBoxU8(HWND owner, const char *text, const char *title, UINT f
 {
     wchar_t *m = ts_utf8_to_wide(text ? text : "", text ? strlen(text) : 0, NULL);
     wchar_t *t = ts_utf8_to_wide(title ? title : "", title ? strlen(title) : 0, NULL);
-    MessageBoxW(owner, (m != NULL) ? m : L"", (t != NULL) ? t : L"TaskScheduler", flags);
+    MessageBoxW(owner, (m != NULL) ? m : L"", (t != NULL) ? t : L"并行谱", flags);
     ts_free(m);
     ts_free(t);
 }
@@ -441,7 +442,7 @@ static void BuildDetailText(size_t ti, TsBuf *b)
         if (ss->reason != NULL) ts_buf_puts(b, ss->reason);
         /*
          * 得分分解必须能按等式复算：基础分是加权和，因此把权重与乘积累写出来，
-         * 不能用“基础分 + C + R + W = 最终”这种对不上的写法（审查报告 P2）。
+         * 不能用“基础分 + C + R + W = 最终”这种对不上的写法。
          */
         {
             const TsConfig *cfg = ts_controller_config(g.ctrl);
@@ -2151,7 +2152,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         if (ts_controller_is_running(g.ctrl)) {
             int r = MessageBoxW(hwnd, L"分析仍在进行。是否取消本次请求并退出？",
-                                L"TaskScheduler", MB_YESNO | MB_ICONQUESTION);
+                                L"并行谱", MB_YESNO | MB_ICONQUESTION);
             if (r != IDYES) return 0;
             ts_controller_cancel(g.ctrl);
         }
@@ -2253,10 +2254,9 @@ int ts_gui_run_ex(HINSTANCE instance, const TsConfig *cfg, int n_cmd_show,
 
     g.ctrl = ts_controller_create(cfg);
     if (g.ctrl == NULL) {
-        MessageBoxW(NULL, L"创建控制器失败（内存不足）。", L"TaskScheduler", MB_ICONERROR);
+        MessageBoxW(NULL, L"创建控制器失败（内存不足）。", L"并行谱", MB_ICONERROR);
         return 1;
     }
-    ts_controller_set_notify(g.ctrl, OnControllerNotify, NULL);
 
     RegisterDialogClass(instance, L"TsEditDlg", EditDlgProc);
     RegisterDialogClass(instance, L"TsWaitPrompt", WaitPromptProc);
@@ -2269,11 +2269,13 @@ int ts_gui_run_ex(HINSTANCE instance, const TsConfig *cfg, int n_cmd_show,
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = L"TsMainWindow";
-    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(TS_IDI_APP_ICON));
+    if (wc.hIcon == NULL) wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wc.hIconSm = wc.hIcon;
     if (RegisterClassExW(&wc) == 0) {
         ts_controller_destroy(g.ctrl);
         g.ctrl = NULL;
-        MessageBoxW(NULL, L"注册窗口类失败。", L"TaskScheduler", MB_ICONERROR);
+        MessageBoxW(NULL, L"注册窗口类失败。", L"并行谱", MB_ICONERROR);
         return 1;
     }
 
@@ -2289,7 +2291,7 @@ int ts_gui_run_ex(HINSTANCE instance, const TsConfig *cfg, int n_cmd_show,
     AdjustWindowRectEx(&rc, WS_OVERLAPPEDWINDOW, FALSE, 0);
 
     hwnd = CreateWindowExW(0, L"TsMainWindow",
-                           L"TaskScheduler — 任务分析器（模型只分析，程序只规划与展示）",
+                           L"并行谱 — 任务分析器（模型只分析，程序只规划与展示）",
                            WS_OVERLAPPEDWINDOW,
                            CW_USEDEFAULT, CW_USEDEFAULT,
                            rc.right - rc.left, rc.bottom - rc.top,
@@ -2297,7 +2299,7 @@ int ts_gui_run_ex(HINSTANCE instance, const TsConfig *cfg, int n_cmd_show,
     if (hwnd == NULL) {
         ts_controller_destroy(g.ctrl);
         g.ctrl = NULL;
-        MessageBoxW(NULL, L"创建主窗口失败。", L"TaskScheduler", MB_ICONERROR);
+        MessageBoxW(NULL, L"创建主窗口失败。", L"并行谱", MB_ICONERROR);
         return 1;
     }
 
@@ -2315,4 +2317,3 @@ int ts_gui_run_ex(HINSTANCE instance, const TsConfig *cfg, int n_cmd_show,
     }
     return (int)msg.wParam;
 }
-
