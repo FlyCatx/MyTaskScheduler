@@ -239,7 +239,7 @@ static int cred_write(wchar_t *target, const char *host,
     memset(&cred, 0, sizeof(cred));
     cred.Type = CRED_TYPE_GENERIC;
     cred.TargetName = target;
-    cred.Comment = (LPWSTR)L"TaskScheduler 模型 API Key";
+    cred.Comment = (LPWSTR)L"并行谱 模型 API Key";
     cred.CredentialBlobSize = (DWORD)key_len;
     cred.CredentialBlob = (LPBYTE)(void *)key;
     cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
@@ -557,4 +557,3 @@ int ts_credential_delete_scoped(const char *space, const char *profile_id,
     }
     return rc;
 }
-
