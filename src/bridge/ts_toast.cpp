@@ -43,6 +43,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -222,10 +223,51 @@ static int failure_json(TsBridgeBuffer *out, const char *error_kind,
 /* 开始菜单快捷方式（AUMID）                                            */
 /* ------------------------------------------------------------------ */
 
+/*
+ * 升级清理：品牌更名前的开始菜单项名为 TaskScheduler.lnk。只有在旧链接的目标
+ * 确实指向本产品的当前可执行文件时才删除它；用户自行创建或固定的快捷方式不受
+ * 影响。重复运行是幂等的。
+ */
+static void remove_legacy_start_menu_shortcut(const std::wstring &start_menu_dir,
+                                              const std::wstring &aumid,
+                                              const std::wstring &exe)
+{
+    std::wstring legacy = start_menu_dir + L"\\TaskScheduler.lnk";
+    winrt::com_ptr<IShellLinkW> link;
+    winrt::com_ptr<IPropertyStore> store;
+    winrt::com_ptr<IPersistFile> file;
+    wchar_t target[MAX_PATH] = {};
+    bool owned = false;
+
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(link.put()))) || !link) {
+        return;
+    }
+    if (FAILED(link->QueryInterface(IID_PPV_ARGS(file.put()))) || !file) return;
+    if (FAILED(file->Load(legacy.c_str(), STGM_READ))) return;
+    /* 归属判定一：旧链接直接指向当前可执行文件。 */
+    if (SUCCEEDED(link->GetPath(target, MAX_PATH, nullptr, SLGP_UNCPRIORITY))) {
+        owned = CompareStringOrdinal(target, -1, exe.c_str(), -1, TRUE) == CSTR_EQUAL;
+    }
+    /* 归属判定二：旧链接带有本产品的 AUMID（升级换目录时目标路径会变）。 */
+    if (!owned && SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(store.put()))) && store) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &pv)) &&
+            pv.vt == VT_LPWSTR && pv.pwszVal != nullptr) {
+            owned = CompareStringOrdinal(pv.pwszVal, -1, aumid.c_str(), -1, TRUE) == CSTR_EQUAL;
+        }
+        PropVariantClear(&pv);
+    }
+    if (!owned) return; /* 旧链接不是本产品管理的，保留用户的选择。 */
+    DeleteFileW(legacy.c_str());
+}
+
 static bool ensure_start_menu_shortcut(TsToastState *state, const std::wstring &aumid,
                                        const std::wstring &exe, std::string &err)
 {
     PWSTR programs = nullptr;
+    std::wstring start_menu_dir;
     std::wstring lnk;
     HRESULT hr;
     winrt::com_ptr<IShellLinkW> link;
@@ -242,7 +284,8 @@ static bool ensure_start_menu_shortcut(TsToastState *state, const std::wstring &
         if (programs != nullptr) CoTaskMemFree(programs);
         return false;
     }
-    lnk = std::wstring(programs) + L"\\TaskScheduler.lnk";
+    start_menu_dir.assign(programs);
+    lnk = start_menu_dir + L"\\并行谱.lnk";
     CoTaskMemFree(programs);
 
     hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
@@ -252,7 +295,7 @@ static bool ensure_start_menu_shortcut(TsToastState *state, const std::wstring &
         return false;
     }
     link->SetPath(exe.c_str());
-    link->SetDescription(L"TaskScheduler");
+    link->SetDescription(L"并行谱");
     link->SetIconLocation(exe.c_str(), 0);
 
     hr = link->QueryInterface(IID_PPV_ARGS(store.put()));
@@ -291,6 +334,7 @@ static bool ensure_start_menu_shortcut(TsToastState *state, const std::wstring &
         return false;
     }
     state->shortcut_path = lnk;
+    remove_legacy_start_menu_shortcut(start_menu_dir, state->aumid, exe);
     /*
      * 通知平台会缓存“已安装 AUMID”列表；新建快捷方式后主动通知 Shell 重新扫描，
      * 否则同一进程里紧接着 CreateToastNotifier 可能得到 0x80070490（找不到元素）。
@@ -613,7 +657,7 @@ static bool start_pipe_server(TsToastState *state, std::string &err)
     if (state->first_pipe == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
         if (e == ERROR_ACCESS_DENIED) {
-            /* 已有另一个 TaskScheduler 实例在服务管道（应用允许多开时的已知限制）。 */
+            /* 已有另一个并行谱实例在服务管道（应用允许多开时的已知限制）。 */
             state->pipe_owner = false;
             return true;
         }

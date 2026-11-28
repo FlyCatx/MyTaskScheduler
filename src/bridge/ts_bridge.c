@@ -163,7 +163,7 @@ struct TsBridge {
     BridgeJob *probe_jobs[TS_BRIDGE_MAX_PROBE_JOBS]; /* 最多 4 个并发探针 */
 
     /*
-     * 0.5.0 可操作执行通知（任务 13）：动作队列 + Toast 系统集成状态。
+     * 0.5.0 可操作执行通知：动作队列 + Toast 系统集成状态。
      * toast 内部有管道服务线程，入队的是 Dart 可直接取走的动作 JSON；
      * destroy 时先停 toast 线程再释放队列。
      */
@@ -745,9 +745,6 @@ static int build_job_config_locked(TsBridge *b, const SelectionOverride *sel,
                 p, b->credential_space,
                 (target_kind == TS_TARGET_MODELS) ? out->models_url : out->endpoint_url,
                 out, err_kind, err, err_sz) != 0) {
-            char msg[1400];
-            snprintf(msg, sizeof(msg), "%s", err);
-            snprintf(err, err_sz, "%s", msg);
             ts_config_free(out);
             ts_config_init(out);
             return 1;
@@ -3382,7 +3379,7 @@ static HWND notify_window(void)
     wc.hInstance = inst;
     wc.lpszClassName = kNotifyClass;
     RegisterClassExW(&wc); /* already registered is fine */
-    g_notify_hwnd = CreateWindowExW(0, kNotifyClass, L"TaskScheduler", 0, 0, 0, 0, 0,
+    g_notify_hwnd = CreateWindowExW(0, kNotifyClass, L"并行谱", 0, 0, 0, 0, 0,
                                     NULL, NULL, inst, NULL);
     return g_notify_hwnd;
 }
@@ -3411,8 +3408,10 @@ int ts_bridge_show_notification(TsBridge *bridge, const char *title_utf8,
     nid.uID = 1;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
     nid.uCallbackMessage = WM_APP + 1;
-    nid.hIcon = LoadIconW(NULL, IDI_INFORMATION);
-    lstrcpynW(nid.szTip, L"TaskScheduler", (int)(sizeof(nid.szTip) / sizeof(wchar_t)));
+    /* 101 = src/app/app_resources.h 的 TS_IDI_APP_ICON；bridge 层不引用 app 头，避免分层违规。 */
+    nid.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101));
+    if (nid.hIcon == NULL) nid.hIcon = LoadIconW(NULL, IDI_INFORMATION);
+    lstrcpynW(nid.szTip, L"并行谱", (int)(sizeof(nid.szTip) / sizeof(wchar_t)));
     lstrcpynW(nid.szInfoTitle, title,
               (int)(sizeof(nid.szInfoTitle) / sizeof(wchar_t)));
     lstrcpynW(nid.szInfo, body, (int)(sizeof(nid.szInfo) / sizeof(wchar_t)));
@@ -3432,7 +3431,7 @@ int ts_bridge_notification_clicked(TsBridge *bridge)
 }
 
 /* ------------------------------------------------------------------ */
-/* 0.5.0 可操作执行通知（任务 13）                                      */
+/* 0.5.0 可操作执行通知                                      */
 /* ------------------------------------------------------------------ */
 
 int ts_bridge_prepare_notifications(TsBridge *bridge,

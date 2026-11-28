@@ -411,7 +411,7 @@ TS_BRIDGE_API int ts_bridge_show_notification(TsBridge *bridge,
 TS_BRIDGE_API int ts_bridge_notification_clicked(TsBridge *bridge);
 
 /* ------------------------------------------------------------------ */
-/* 0.5.0 可操作执行通知（任务 13）                                      */
+/* 0.5.0 可操作执行通知                                      */
 /* ------------------------------------------------------------------ */
 
 /*
