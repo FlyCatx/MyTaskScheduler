@@ -10,10 +10,13 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/build_flutter_bridge.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/build_flutter_bridge.ps1 -Clean
+#
+# 1.0.0 Cache migration: the default build directory is Cache/build/build-flutter
+# (local, gitignored, not part of a clean checkout). -BuildDir still overrides it.
 
 [CmdletBinding()]
 param(
-    [string]$BuildDir = 'build-flutter',
+    [string]$BuildDir = 'Cache/build/build-flutter',
     [switch]$Clean,
     [switch]$SkipTests
 )
@@ -36,20 +39,21 @@ function Find-CMake {
 $cmake = Find-CMake
 Write-Host "cmake: $cmake"
 
-if ($Clean -and (Test-Path (Join-Path $root $BuildDir))) {
-    Write-Host "clean $BuildDir"
-    Remove-Item -Recurse -Force (Join-Path $root $BuildDir)
+$absBuild = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
+if ($Clean -and (Test-Path -LiteralPath $absBuild)) {
+    Write-Host "clean $absBuild"
+    Remove-Item -LiteralPath $absBuild -Recurse -Force
 }
 
 Push-Location $root
 try {
-    & $cmake -S . -B $BuildDir -G "Visual Studio 18 2026" -A x64
+    & $cmake -S . -B $absBuild -G "Visual Studio 18 2026" -A x64
     if ($LASTEXITCODE -ne 0) { throw "cmake configure failed (exit $LASTEXITCODE)" }
 
-    & $cmake --build $BuildDir --config Release
+    & $cmake --build $absBuild --config Release
     if ($LASTEXITCODE -ne 0) { throw "cmake build failed (exit $LASTEXITCODE)" }
 
-    $outDir = Join-Path $root "$BuildDir\Release"
+    $outDir = Join-Path $absBuild 'Release'
     Write-Host ""
     Write-Host "output: $outDir"
     Get-ChildItem $outDir -Filter '*.exe' | ForEach-Object { Write-Host ("  " + $_.Name) }
@@ -87,4 +91,3 @@ try {
 finally {
     Pop-Location
 }
-

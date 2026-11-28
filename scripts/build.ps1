@@ -1,4 +1,4 @@
-# build.ps1 — 可复现的构建脚本（真实依赖 + 独立构建目录）。
+﻿# build.ps1 — 可复现的构建脚本（真实依赖 + 独立构建目录）。
 #
 # 特征：
 #   * 使用**独立构建目录**（默认 build-vs），绝不沿用旧对象文件或旧 EXE；
@@ -10,13 +10,16 @@
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Clean -Test
-#   powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -BuildDir build-debug -Config Debug
+#   powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -BuildDir Cache/build/build-debug -Config Debug
+#
+# 1.0.0 Cache 迁移：构建输出统一放在 Cache/build/ 下（本地目录，不入 git，
+# 干净检出不含它）。默认目录是 Cache/build/build-vs；-BuildDir 仍可显式覆盖。
 #
 # 说明：本仓库开发环境里 CMake 的 Ninja 生成器会卡在 try_compile（沙箱下子进程管道受限），
 # 因此默认使用 Visual Studio 生成器。若你的环境 Ninja 正常，可用 -Generator Ninja。
 
 param(
-    [string]$BuildDir = "build-vs",
+    [string]$BuildDir = "Cache/build/build-vs",
     [ValidateSet("Release", "Debug", "RelWithDebInfo")]
     [string]$Config = "Release",
     [string]$Generator = "Visual Studio 18 2026",
@@ -68,7 +71,7 @@ if (-not $haveCurl) {
     Write-Warning "如需真实 HTTP，请运行 scripts/fetch_deps.ps1 -Curl"
 }
 
-$absBuild = Join-Path $repo $BuildDir
+$absBuild = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repo $BuildDir }
 if ($Clean -and (Test-Path $absBuild)) {
     Write-Host "清理构建目录：$absBuild"
     Remove-Item $absBuild -Recurse -Force
@@ -180,4 +183,3 @@ if ($StaticChecks) {
 
 Write-Host ""
 Write-Host "完成。可执行文件：$(Join-Path $outDir 'TaskScheduler.exe')"
-

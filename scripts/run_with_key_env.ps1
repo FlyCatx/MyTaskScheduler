@@ -30,7 +30,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrEmpty($Exe)) {
     # 优先用最新发布包，其次用构建产物
     $cands = @(
-        (Join-Path $repo "dist\TaskScheduler-1.0.1-win64-x64-prerelease\TaskScheduler.exe"),
+        (Join-Path $repo "flutter_app\build\windows\x64\runner\Release\taskscheduler.exe"),
         (Join-Path $repo "build-vs\Release\TaskScheduler.exe")
     )
     foreach ($c in $cands) { if (Test-Path $c) { $Exe = $c; break } }
@@ -98,4 +98,3 @@ if (-not [string]::IsNullOrEmpty($Config)) { $launchArgs += @("--config", $Confi
 Write-Host "启动中…" -ForegroundColor Green
 & $Exe @launchArgs
 exit $LASTEXITCODE
-

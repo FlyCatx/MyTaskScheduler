@@ -19,18 +19,21 @@
       <OutDir>\build-info.json   (version, SHA256, compile command, SDK/refs)
 
 .PARAMETER OutDir
-    Output directory. Default: tools/ocr_host/bin (repo-relative).
+    Output directory. Default: Cache/build/ocr-host (local, gitignored; 1.0.0
+    Cache migration). The tracked release-evidence copy under tools/ocr_host/bin
+    is left untouched; scripts/build_flutter_app.ps1 prefers the Cache build and
+    falls back to the tracked copy.
 
 .PARAMETER Clean
     Delete the output directory before building.
 
 .EXAMPLE
     pwsh -File scripts/build_ocr_host.ps1
-    pwsh -File scripts/build_ocr_host.ps1 -OutDir out/round3/ocr -Clean
+    pwsh -File scripts/build_ocr_host.ps1 -OutDir Cache/build/ocr-host-round3 -Clean
 #>
 [CmdletBinding()]
 param(
-    [string]$OutDir = 'tools/ocr_host/bin',
+    [string]$OutDir = 'Cache/build/ocr-host',
     [switch]$Clean
 )
 

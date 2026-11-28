@@ -6,7 +6,7 @@
 #
 # What it does:
 #   1. (optional) rebuild the C bridge + Flutter app;
-#   2. assemble dist\TaskScheduler-<version>-win64-x64\ with the Flutter runtime,
+#   2. assemble dist\<product>-<version>-win64-x64\ with the Flutter runtime,
 #      the native DLLs, cacert.pem and a config.json that embeds the API key;
 #   3. write VERSION.txt + MANIFEST.sha256 and zip the folder.
 #
@@ -15,12 +15,12 @@
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/make_flutter_release.ps1 `
-#     -Version 0.0.4 -ApiKey "sk-..." 
+#     -Version 1.0.0 -ApiKey "sk-..." 
 #   (or set $env:TS_RELEASE_API_KEY instead of passing -ApiKey)
 
 [CmdletBinding()]
 param(
-    [string]$Version = '0.5.0',
+    [string]$Version = '1.0.0',
     [string]$ApiKey = '',
     [string]$Model = 'deepseek-flash',
     [string]$Endpoint = 'https://api.deepseek.com/chat/completions',
@@ -36,18 +36,22 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $appDir = Join-Path $root 'flutter_app'
+
+# Official product name. This file is ASCII-only for Windows PowerShell 5.1, so the
+# Chinese brand is built from code points instead of a literal.
+$brand = -join @([char]0x5E76, [char]0x884C, [char]0x8C31)
 $runnerDir = Join-Path $appDir 'build\windows\x64\runner\Release'
 
 if ([string]::IsNullOrWhiteSpace($ApiKey)) { $ApiKey = $env:TS_RELEASE_API_KEY }
 if ([string]::IsNullOrWhiteSpace($ApiKey) -and -not $NoApiKey) {
     throw 'API key is required: pass -ApiKey, set $env:TS_RELEASE_API_KEY, or use -NoApiKey for a key-free package'
 }
-# Product version and pubspec/build version must agree: 0.05 == 0.0.5, 0.06 == 0.0.6, 0.07 == 0.0.7, 0.08 == 0.0.8, 0.09 == 0.0.9, 0.1.0 == 0.1.0, 0.1.1 == 0.1.1, 0.1.2 == 0.1.2, 0.2.0 == 0.2.0, 0.2.1 == 0.2.1, 0.2.2 == 0.2.2, 0.2.3 == 0.2.3, 0.3.0 == 0.3.0, 0.3.1 == 0.3.1, 0.4.0 == 0.4.0, 0.5.0 == 0.5.0.
+# Product version and pubspec/build version must agree: 0.05 == 0.0.5, 0.06 == 0.0.6, 0.07 == 0.0.7, 0.08 == 0.0.8, 0.09 == 0.0.9, 0.1.0 == 0.1.0, 0.1.1 == 0.1.1, 0.1.2 == 0.1.2, 0.2.0 == 0.2.0, 0.2.1 == 0.2.1, 0.2.2 == 0.2.2, 0.2.3 == 0.2.3, 0.3.0 == 0.3.0, 0.3.1 == 0.3.1, 0.4.0 == 0.4.0, 0.5.0 == 0.5.0, 0.5.1 == 0.5.1, 0.5.2 == 0.5.2, 1.0.0 == 1.0.0.
 # Keep the +build suffix for VERSION.txt traceability; compare only the semver part.
 $pubFull = (Select-String -Path (Join-Path $appDir 'pubspec.yaml') -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:\+[0-9]+)?)' |
     Select-Object -First 1).Matches.Groups[1].Value
 $pubVersion = ($pubFull -split '\+')[0]
-$versionAliases = @{ '0.05' = '0.0.5'; '0.06' = '0.0.6'; '0.07' = '0.0.7'; '0.08' = '0.0.8'; '0.09' = '0.0.9'; '0.1.0' = '0.1.0'; '0.1.1' = '0.1.1'; '0.1.2' = '0.1.2'; '0.2.0' = '0.2.0'; '0.2.1' = '0.2.1'; '0.2.2' = '0.2.2'; '0.2.3' = '0.2.3'; '0.3.0' = '0.3.0'; '0.3.1' = '0.3.1'; '0.4.0' = '0.4.0'; '0.5.0' = '0.5.0' }
+$versionAliases = @{ '0.05' = '0.0.5'; '0.06' = '0.0.6'; '0.07' = '0.0.7'; '0.08' = '0.0.8'; '0.09' = '0.0.9'; '0.1.0' = '0.1.0'; '0.1.1' = '0.1.1'; '0.1.2' = '0.1.2'; '0.2.0' = '0.2.0'; '0.2.1' = '0.2.1'; '0.2.2' = '0.2.2'; '0.2.3' = '0.2.3'; '0.3.0' = '0.3.0'; '0.3.1' = '0.3.1'; '0.4.0' = '0.4.0'; '0.5.0' = '0.5.0'; '0.5.1' = '0.5.1'; '0.5.2' = '0.5.2'; '1.0.0' = '1.0.0' }
 if ($versionAliases.ContainsKey($Version) -and $pubVersion -ne $versionAliases[$Version]) {
     throw "version mismatch: product $Version requires pubspec $($versionAliases[$Version]) (found $pubVersion)"
 }
@@ -71,7 +75,7 @@ if (-not (Test-Path (Join-Path $runnerDir 'taskscheduler.exe'))) {
 }
 
 # --- 2. assemble -----------------------------------------------------------
-$name = "TaskScheduler-$Version-win64-x64"
+$name = "$brand-$Version-win64-x64"
 $outRootPath = Join-Path $root $OutRoot
 $stage = Join-Path $outRootPath $name
 $zipPath = Join-Path $outRootPath "$name.zip"
@@ -160,7 +164,7 @@ $verification = if ($SkipBuild) {
     'scripts/build_flutter_app.ps1 ran in this packaging run (flutter analyze, flutter test, C tests)'
 }
 $versionText = @"
-TaskScheduler $Version (Windows x64, Flutter UI)
+$brand $Version (Windows x64, Flutter UI)
 ================================================
 
 Build date      : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')
@@ -177,7 +181,7 @@ Bridge size     : $($bridgeItem.Length) bytes (ts_bridge.dll)
 
 Verification of this build:
   - $verification
-  - Detailed commands, exit codes and screenshots: docs/0_5_0/ACCEPTANCE_REPORT.md (repository)
+  - Detailed commands, exit codes and screenshots: docs/1_0_0/FINAL_ACCEPTANCE_REPORT.md (repository)
 
 Data location (default): <program folder>\TaskSchedulerData
   (falls back to %LOCALAPPDATA%\TaskSchedulerFlutter etc. when the program folder is
@@ -199,7 +203,7 @@ $lines = foreach ($f in $files) {
 
 Write-Host 'compressing...'
 # Zip the folder itself (not its contents): extracting then yields one
-# TaskScheduler-<version>-win64-x64\ directory instead of scattering the runtime files
+# <product>-<version>-win64-x64\ directory instead of scattering the runtime files
 # into whatever folder the user happened to be in.
 Compress-Archive -Path $stage -DestinationPath $zipPath -CompressionLevel Optimal
 $zipItem = Get-Item $zipPath
