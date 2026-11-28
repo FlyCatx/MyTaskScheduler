@@ -125,6 +125,7 @@ class FactCandidate {
     this.confidence,
     this.constraintText,
     this.sourceRefBySegment = const <String, String>{},
+    this.sourceRefKey,
   });
 
   final FactKind kind;
@@ -155,6 +156,10 @@ class FactCandidate {
 
   /// 否定/约束的原文短句（例如“不能在周二安排提交材料”）。
   final String? constraintText;
+
+  /// 0.5.1 分组：候选组引用本条事实的键（`<chunkKey>:<taskId>`）。
+  /// 只在本次作业内有效，用于把候选组成员解析成账本 factId；不落盘。
+  final String? sourceRefKey;
 }
 
 /// 一条已进入账本的事实。factId 由账本分配（`f:<chunkId>:<序号>`），在账本内唯一。

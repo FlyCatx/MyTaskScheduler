@@ -251,8 +251,7 @@ class JobEstimate {
 }
 
 /// 预览草稿中的一个候选任务（本地稳定候选 ID，尚未提交为正式任务）。
-class DraftTaskCandidate {
-  const DraftTaskCandidate({
+class DraftTaskCandidate {  const DraftTaskCandidate({
     required this.candidateId,
     required this.name,
     this.estimatedHours,
@@ -288,6 +287,46 @@ class DraftTaskCandidate {
       };
 }
 
+/// 预览草稿中的一个候选大任务组（0.5.1 分组协议）。
+///
+/// 成员是**候选任务 ID**（`draft-task-N`），提交时由提交门映射成稳定任务 ID；
+/// 组本身没有正式 ID，提交时才由 `mergeProposedGroups` 生成 `grp-…`。
+/// 跨分块的候选组各自保留（临时 ID 已加来源前缀），不按标题合并。
+class DraftGroupCandidate {
+  const DraftGroupCandidate({
+    required this.candidateId,
+    required this.name,
+    this.memberCandidateIds = const <String>[],
+    this.sourceChunkId = '',
+    this.sourceGroupRef = '',
+  });
+
+  final String candidateId;
+  final String name;
+  final List<String> memberCandidateIds;
+
+  /// 候选来自哪个材料块（仅诊断/预览展示用，不进入正式计划）。
+  final String sourceChunkId;
+  final String sourceGroupRef;
+
+  bool get isEmpty => memberCandidateIds.isEmpty;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'candidateId': candidateId,
+        'name': name,
+        'memberCandidateIds': memberCandidateIds,
+        'sourceChunkId': sourceChunkId,
+        'sourceGroupRef': sourceGroupRef,
+      };
+
+  /// 转成计划 JSON 里的候选组（`taskIds` 是候选任务 ID，提交时映射）。
+  Map<String, dynamic> toPlanJson() => <String, dynamic>{
+        'id': candidateId,
+        'name': name,
+        'taskIds': memberCandidateIds,
+      };
+}
+
 /// 预览草稿中的一条说明/待确认项。
 class DraftNote {
   const DraftNote({required this.kind, required this.text, this.taskRefs = const <String>[]});
@@ -317,6 +356,7 @@ class DraftPlanPreview {
     required this.coverage,
     required this.jobSummary,
     required this.facts,
+    this.groups = const <DraftGroupCandidate>[],
   });
 
   final String jobId;
@@ -334,8 +374,15 @@ class DraftPlanPreview {
   /// 账本事实（含待确认），供预览界面展开来源。
   final List<Map<String, dynamic>> facts;
 
+  /// 0.5.1：候选大任务组（成员为候选任务 ID）。空表 = 无分组。
+  final List<DraftGroupCandidate> groups;
+
   /// 转成计划 JSON（与 `LocalPlan` 形状对齐；提交前仍应走 app_controller 的
   /// 本地校验/reconcileTasks）。partial 时调用方必须展示 [partial]/[blockers]。
+  ///
+  /// `groups` 里的 `taskIds` 是候选任务 ID（与 tasks[].id 同命名空间），提交门用
+  /// `reconciled.modelIdToStableId` 映射成稳定任务 ID；无分组时不输出该键，保持
+  /// 旧响应兼容（调用方按未分组处理）。
   Map<String, dynamic> toPlanJson() => <String, dynamic>{
         'summary': summary,
         'tasks': <Map<String, dynamic>>[
@@ -354,6 +401,8 @@ class DraftPlanPreview {
               'actualStatus': 'todo',
             },
         ],
+        if (groups.isNotEmpty)
+          'groups': groups.map((g) => g.toPlanJson()).toList(growable: false),
         'notes': notes.map((n) => n.toJson()).toList(growable: false),
         'partial': partial,
         'blockers': blockers,
@@ -1454,6 +1503,10 @@ class ChunkedCoordinator {
       ));
     }
 
+    // 0.5.1 分组候选：临时引用 → 账本 factId → 候选任务 ID；成员已是其他候选组
+    // 成员的（跨块重复/同名任务）不重复归属，保持“一个任务最多一个组”。
+    final groups = _buildPreviewGroups(job, candidateByFact);
+
     final notes = <DraftNote>[];
     for (final contradiction in ledger.contradictions) {
       notes.add(DraftNote(
@@ -1518,6 +1571,7 @@ class ChunkedCoordinator {
       pending: pending,
       coverage: job.plan.manifest,
       facts: factsJson,
+      groups: groups,
       jobSummary: <String, dynamic>{
         'jobId': job.jobId,
         'baselineSignature': job.baseline.signature,
@@ -1537,6 +1591,72 @@ class ChunkedCoordinator {
       },
     );
   }
+  /// 候选组引用键（`<chunkId>:<modelTaskId>`）→ 账本 factId。
+  ///
+  /// 用与正式账本**相同的输入与顺序**在临时账本上重放一次，保证映射与提交时的
+  /// `candidateByFact` 完全一致；不读私有状态、不改正式账本、不落盘。
+  Map<String, String> _sourceRefToFactId(ChunkedJob job) {
+    final ledger = FactLedger.forChunks(
+      jobId: job.jobId,
+      chunks: job.plan.chunks,
+    );
+    final byRef = <String, String>{};
+    for (final chunk in job.plan.chunks) {
+      final parsed = job.stateFor(chunk.chunkId).parsed;
+      if (parsed == null) continue;
+      for (final candidate in parsed.facts) {
+        final entry = ledger.addCandidate(candidate, chunkId: chunk.chunkId);
+        final key = candidate.sourceRefKey;
+        if (key != null && key.isNotEmpty) {
+          byRef[key] = entry.factId;
+        }
+      }
+    }
+    return byRef;
+  }
+
+  /// 把各块候选组解析成预览候选组（成员=候选任务 ID）。
+  ///
+  /// 规则（与提交门一致，不猜测）：
+  ///   * 无法解析的成员引用直接丢弃（对应任务按未分组处理）；
+  ///   * 同一任务只保留首次出现的归属（防止跨块同名任务被重复分组）；
+  ///   * 组名为空的候选丢弃；空成员组保留并在预览里标注“无有效成员，不会提交”；
+  ///   * 跨块候选组按来源前缀各自保留，不按标题合并。
+  List<DraftGroupCandidate> _buildPreviewGroups(
+    ChunkedJob job,
+    Map<String, String> candidateByFact,
+  ) {
+    final refToFact = _sourceRefToFactId(job);
+    final assigned = <String>{};
+    final out = <DraftGroupCandidate>[];
+    for (final chunk in job.plan.chunks) {
+      final parsed = job.stateFor(chunk.chunkId).parsed;
+      if (parsed == null) continue;
+      for (final proposal in parsed.groups) {
+        final name = proposal.name.trim();
+        if (name.isEmpty) continue;
+        final members = <String>[];
+        for (final ref in proposal.memberRefs) {
+          final factId = refToFact[ref];
+          if (factId == null) continue;
+          final candidateId = candidateByFact[factId];
+          if (candidateId == null || assigned.contains(candidateId)) continue;
+          if (members.contains(candidateId)) continue;
+          members.add(candidateId);
+        }
+        assigned.addAll(members);
+        out.add(DraftGroupCandidate(
+          candidateId: 'draft-group-${out.length + 1}',
+          name: name,
+          memberCandidateIds: List<String>.unmodifiable(members),
+          sourceChunkId: chunk.chunkId,
+          sourceGroupRef: proposal.id,
+        ));
+      }
+    }
+    return List<DraftGroupCandidate>.unmodifiable(out);
+  }
+
   void _finishMergeAttemptSuccess(ChunkAttempt attempt) {
     attempt
       ..status = 'succeeded'

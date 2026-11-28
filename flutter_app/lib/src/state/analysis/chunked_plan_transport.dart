@@ -57,7 +57,8 @@ class PlanChunkTransport {
           retryable: false,
         );
       }
-      return ChunkResponse.ok(planToFactJson(plan, slices));
+      return ChunkResponse.ok(planToFactJson(plan, slices,
+          sourceKey: request.chunkId));
     } catch (e) {
       return ChunkResponse.failure(
         errorKind: 'transport',
@@ -98,10 +99,51 @@ class PlanChunkTransport {
 ///   * 每条事实的来源 ID 是该块的真实片段 ID，通过任务的 sourceRefs 反查得到；
 ///   * 引文（quote）留空：本通道没有模型原文，也不把片段前缀当引文；
 ///   * 无法映射的引用与无来源任务不会变成事实，统一写进 notes 供人工确认。
-String planToFactJson(Map<String, dynamic> plan, List<ChunkSlice> slices) {
+///
+/// 0.5.1 分组候选：计划的 `groups` 一并转成块内候选组。组 id、成员任务引用都加
+/// [sourceKey] 前缀（分块间临时 ID 可能相同，用来源区分）；成员靠每条事实的
+/// `sourceRefKey` 在协调器里解析成账本 factId，不按标题/顺序猜归属。
+String planToFactJson(Map<String, dynamic> plan, List<ChunkSlice> slices,
+    {String sourceKey = ''}) {
+  final prefix = sourceKey.trim().isEmpty ? '' : '${sourceKey.trim()}:';
+  String refOf(String taskId) => '$prefix$taskId';
+
   final rawTasks = (plan['tasks'] as List<dynamic>?) ?? const <dynamic>[];
   final tasks =
       rawTasks.whereType<Map<String, dynamic>>().toList(growable: false);
+
+  // 组候选：成员用任务候选 id 引用；同一任务被多个组引用时首个组优先。
+  final groupedTaskIds = <String>{};
+  final groups = <Map<String, dynamic>>[];
+  final rawGroups = plan['groups'];
+  if (rawGroups is List) {
+    for (final raw in rawGroups) {
+      if (raw is! Map) continue;
+      final name = (raw['name'] as String?)?.trim() ?? '';
+      if (name.isEmpty) continue;
+      final rawId = (raw['id'] as String?)?.trim() ?? '';
+      final rawMembers = raw['taskIds'] ??
+          raw['task_ids'] ??
+          raw['members'] ??
+          const <dynamic>[];
+      final members = <String>[];
+      if (rawMembers is List) {
+        for (final item in rawMembers) {
+          if (item is! String) continue;
+          final taskId = item.trim();
+          if (taskId.isEmpty || groupedTaskIds.contains(taskId)) continue;
+          groupedTaskIds.add(taskId);
+          members.add(refOf(taskId));
+        }
+      }
+      groups.add(<String, dynamic>{
+        'id': '$prefix${rawId.isEmpty ? 'group-${groups.length + 1}' : rawId}',
+        'name': name,
+        'members': members,
+      });
+    }
+  }
+
   final nameById = <String, String>{
     for (final task in tasks)
       if ((task['id']?.toString() ?? '').trim().isNotEmpty)
@@ -110,6 +152,7 @@ String planToFactJson(Map<String, dynamic> plan, List<ChunkSlice> slices) {
   final facts = <Map<String, dynamic>>[];
   final notes = <String>[];
   for (final task in tasks) {
+    final taskId = (task['id']?.toString() ?? '').trim();
     final name = (task['name']?.toString() ?? '').trim();
     if (name.isEmpty) continue;
     final rawRefs = <String>[
@@ -156,6 +199,7 @@ String planToFactJson(Map<String, dynamic> plan, List<ChunkSlice> slices) {
       // 是否等价由账本再做去重判定（同名不同日期不会无条件合并）。
       'object': name,
       'sourceIds': sourceIds,
+      if (taskId.isNotEmpty) 'sourceRefKey': refOf(taskId),
       if (refBySegment.isNotEmpty) 'sourceRefBySegment': refBySegment,
       if (deadline.isNotEmpty) 'dueDate': deadline,
       if (hours is num && hours > 0) 'hours': hours,
@@ -170,6 +214,7 @@ String planToFactJson(Map<String, dynamic> plan, List<ChunkSlice> slices) {
   final summary = (plan['summary']?.toString() ?? '').trim();
   return jsonEncode(<String, dynamic>{
     'facts': facts,
+    if (groups.isNotEmpty) 'groups': groups,
     if (planNotes.isNotEmpty || notes.isNotEmpty) 'notes': <String>[...planNotes, ...notes],
     if (summary.isNotEmpty) 'summary': summary,
   });

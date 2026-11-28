@@ -69,6 +69,46 @@ class ChunkParseContext {
       AnalysisDateResolver(asOf: asOf, timeZoneId: timeZoneId);
 }
 
+/// 分块输出中的一个候选大任务组（0.5.1 分组协议）。
+///
+/// [id] 与 [memberRefs] 都是**作业内临时引用**：id 由分块 transport 加来源前缀
+/// （`<chunkKey>:<modelGroupId>`），memberRefs 是 `<chunkKey>:<modelTaskId>`。
+/// 合并/预览阶段再解析成账本 factId → 候选任务 ID；不按标题合并、不落盘临时 ID。
+class ChunkGroupProposal {
+  const ChunkGroupProposal({
+    required this.id,
+    required this.name,
+    this.memberRefs = const <String>[],
+  });
+
+  final String id;
+  final String name;
+  final List<String> memberRefs;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'members': memberRefs,
+      };
+
+  static ChunkGroupProposal? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final j = Map<String, dynamic>.from(raw);
+    final id = (j['id'] as String?)?.trim() ?? '';
+    final name = (j['name'] as String?)?.trim() ?? '';
+    if (name.isEmpty && id.isEmpty) return null;
+    final members = <String>[
+      for (final item in (j['members'] as List<dynamic>?) ?? const [])
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+    ];
+    return ChunkGroupProposal(
+      id: id,
+      name: name,
+      memberRefs: List<String>.unmodifiable(members),
+    );
+  }
+}
+
 /// 单个块的抽取输出（只含通过结构校验的内容）。
 class ParsedChunkOutput {
   const ParsedChunkOutput({
@@ -76,6 +116,7 @@ class ParsedChunkOutput {
     this.notes = const <String>[],
     this.warnings = const <String>[],
     this.summary,
+    this.groups = const <ChunkGroupProposal>[],
   });
 
   final List<FactCandidate> facts;
@@ -85,11 +126,15 @@ class ParsedChunkOutput {
   /// 仅上下文辅助；正式计划的事实不以它为依据。
   final String? summary;
 
+  /// 0.5.1：本块模型提议的大任务组（可缺省 = 无分组）。
+  final List<ChunkGroupProposal> groups;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'facts': facts.map(_candidateToJson).toList(growable: false),
         'notes': notes,
         'warnings': warnings,
         'summary': summary,
+        'groups': groups.map((g) => g.toJson()).toList(growable: false),
       };
 
   factory ParsedChunkOutput.fromJson(Map<String, dynamic> j) => ParsedChunkOutput(
@@ -104,6 +149,10 @@ class ParsedChunkOutput {
             .map((e) => e.toString())
             .toList(growable: false),
         summary: j['summary'] as String?,
+        groups: ((j['groups'] as List<dynamic>?) ?? const [])
+            .map(ChunkGroupProposal.fromJson)
+            .whereType<ChunkGroupProposal>()
+            .toList(growable: false),
       );
 
   static Map<String, dynamic> _candidateToJson(FactCandidate c) =>
@@ -122,6 +171,8 @@ class ParsedChunkOutput {
         'constraintText': c.constraintText,
         if (c.sourceRefBySegment.isNotEmpty)
           'sourceRefBySegment': c.sourceRefBySegment,
+        if (c.sourceRefKey != null && c.sourceRefKey!.isNotEmpty)
+          'sourceRefKey': c.sourceRefKey,
       };
 
   static FactCandidate _candidateFromJson(Map<String, dynamic> j) => FactCandidate(
@@ -142,6 +193,9 @@ class ParsedChunkOutput {
         confidence: (j['confidence'] as num?)?.toDouble(),
         constraintText: j['constraintText'] as String?,
         sourceRefBySegment: _sourceRefMap(j['sourceRefBySegment']),
+        sourceRefKey: (j['sourceRefKey'] as String?)?.trim().isEmpty == true
+            ? null
+            : (j['sourceRefKey'] as String?)?.trim(),
       );
 
 }
@@ -303,11 +357,30 @@ class ModelOutputParser {
       }
     }
     final summary = (map['summary'] as String?)?.trim();
+    final groups = <ChunkGroupProposal>[];
+    final rawGroups = map['groups'];
+    if (rawGroups != null && rawGroups is! List) {
+      warnings.add('groups 不是数组，已忽略（全部任务按未分组处理）');
+    } else if (rawGroups is List) {
+      for (final raw in rawGroups) {
+        final group = ChunkGroupProposal.fromJson(raw);
+        if (group == null) {
+          warnings.add('groups 中存在无法解析的条目，已忽略');
+          continue;
+        }
+        if (group.name.isEmpty) {
+          warnings.add('groups 中存在空名称候选组，已忽略');
+          continue;
+        }
+        groups.add(group);
+      }
+    }
     return ParsedChunkOutput(
       facts: facts,
       notes: List<String>.unmodifiable(notes),
       warnings: List<String>.unmodifiable(warnings),
       summary: summary == null || summary.isEmpty ? null : summary,
+      groups: List<ChunkGroupProposal>.unmodifiable(groups),
     );
   }
 
@@ -413,6 +486,9 @@ class ModelOutputParser {
     }
 
     final objectKey = _firstString(item, const ['object', 'objectKey', 'scope']);
+    // 0.5.1 分组：候选组成员引用的键（`<chunkKey>:<modelTaskId>`），用于在
+    // 协调器里解析成账本 factId；不是模型原文，只做结构性携带。
+    final sourceRefKey = _firstString(item, const ['sourceRefKey']);
 
     return FactCandidate(
       kind: kind,
@@ -428,6 +504,7 @@ class ModelOutputParser {
       confidence: confidence,
       constraintText: constraintText.isEmpty ? null : constraintText,
       sourceRefBySegment: _sourceRefMap(item['sourceRefBySegment']),
+      sourceRefKey: sourceRefKey.isEmpty ? null : sourceRefKey,
     );
   }
 
