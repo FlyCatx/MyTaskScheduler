@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../model/schedule_event.dart';
+import '../../app_info.dart';
 import '../storage_json_write.dart';
 
 /// 日程文件结构版本；读到更大版本必须只读，不能用旧结构覆盖。
@@ -178,7 +179,7 @@ class ScheduleStore {
     final lock = await _tryAcquireInstanceLock();
     if (!lock) {
       _readOnly = true;
-      _notice = '另一个 TaskScheduler 实例正在使用同一数据目录；'
+      _notice = '另一个 $kAppName 实例正在使用同一数据目录；'
           '本实例的日程为只读，也不会发送日程提醒。';
     }
 

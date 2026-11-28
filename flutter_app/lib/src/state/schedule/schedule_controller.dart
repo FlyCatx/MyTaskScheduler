@@ -1,4 +1,4 @@
-// 全局日程服务：唯一的权威 ScheduleController（task 2）。
+// 全局日程服务：唯一的权威 ScheduleController。
 //
 // 约束：
 //   * 所有读-改-写命令在同一 Future 队列里串行执行，读旧快照的两个命令
