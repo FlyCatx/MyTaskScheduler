@@ -218,7 +218,7 @@ static int kahn(SchedCtx *ctx, char *err, size_t err_sz)
  * 向后最长依赖边数 D 的分子（静态量，与被完成状态无关）。
  *
  * 说明：最长剩余工时链（关键链 C）不在这里算——它必须随“哪些任务已完成”变化，
- * 否则已完成的后继会把工时重新算进剩余链（审查报告 P2）。C 在 compute_scores 中
+ * 否则已完成的后继会把工时重新算进剩余链。C 在 compute_scores 中
  * 依据当前 done 集合按逆拓扑实时计算。
  */
 static int compute_metrics(SchedCtx *ctx, char *err, size_t err_sz)
@@ -522,7 +522,7 @@ static void strvec_free(char **v, size_t n)
  * 生成可复算的解释。
  *
  * 重要：基础分是【加权和】，因此必须把权重与乘积累写出来，不能写成
- * “100×(U + I + B + Q + D)”——那样用户按理由复算会和最终得分对不上（审查报告 P2）。
+ * “100×(U + I + B + Q + D)”——那样用户按理由复算会和最终得分对不上。
  */
 static void build_reason(const TsConfig *cfg, const TsScoreBreakdown *sc,
                          const TsScheduleStep *st, char *buf, size_t sz)
@@ -911,4 +911,3 @@ void ts_status_view_free(TsStatusView *v)
     strvec_free(v->cycle_ids, v->cycle_count);
     memset(v, 0, sizeof(*v));
 }
-
