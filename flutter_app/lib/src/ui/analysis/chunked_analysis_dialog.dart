@@ -9,6 +9,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../state/analysis/chunked_coordinator.dart';
 import '../../state/analysis/chunked_job.dart';
 import '../../state/analysis/chunked_run_models.dart';
 import '../../state/app_controller.dart';
@@ -143,7 +144,8 @@ class _ChunkedAnalysisDialogState extends State<ChunkedAnalysisDialog> {
             key: const Key('chunked-start'),
             label: '开始分块分析',
             role: TsDialogActionRole.primary,
-            onPressed: _start,
+            // 启动按钮与真实可执行性一致：已有分析在跑时不能再启动第二个作业。
+            onPressed: _canStart ? _start : null,
           ),
         if (!_running && _previewView != null)
           TsDialogAction(
@@ -174,6 +176,10 @@ class _ChunkedAnalysisDialogState extends State<ChunkedAnalysisDialog> {
   }
 
   ChunkedPreviewView? get _previewView => widget.controller.chunkedPreview;
+
+  /// 与控制器真实可执行性一致：常规分析/分块分析进行中时不能再启动。
+  bool get _canStart =>
+      !widget.controller.isRunning && !widget.controller.chunkedAnalysisRunning;
 
   Future<void> _confirmPreview() async {
     setState(() {
@@ -213,6 +219,34 @@ class _ChunkedAnalysisDialogState extends State<ChunkedAnalysisDialog> {
         _row('并发上限', '同时最多 ${estimate.maxConcurrentRequests} 个请求'),
         _row('材料 token（估算）',
             '${estimate.estimatedMaterialTokens}（保守估算，不是计费依据）'),
+        // 0.5.1 任务 09：材料为 0 时也说明“仍有其他有效输入”（时间表/计划上下文），
+        // 并给一个真的能去添加材料的入口，而不是只把一个计数当作禁用理由。
+        if (estimate.documentCount == 0) ...[
+          const SizedBox(height: 8),
+          Container(
+            key: const Key('chunked-no-material-note'),
+            padding: const EdgeInsets.all(10),
+            decoration: bezierDecoration(color: TsColors.background, radius: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '本次没有可分析的文本材料：将只使用时间表与计划上下文继续分块分析。',
+                  key: const Key('chunked-no-material-text'),
+                  style: TextStyle(
+                      fontSize: 12, height: 1.45, color: TsColors.textSecondary),
+                ),
+                const SizedBox(height: 4),
+                TextButton(
+                  key: const Key('chunked-add-material-entry'),
+                  style: TsButtons.inline(fontSize: 11.5),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('关闭后粘贴文字或添加文件'),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
         if (estimate.pageCoverage.isNotEmpty) ...[
           Text('页面/片段覆盖',
@@ -243,8 +277,10 @@ class _ChunkedAnalysisDialogState extends State<ChunkedAnalysisDialog> {
                       fontSize: 12, color: TsColors.textSecondary)),
               const SizedBox(height: 4),
               Text(
-                '分块后的材料会分别发送给当前配置的模型（联网）；本地分块、'
-                '事实归并与校验不联网。部分块失败或覆盖不完整时不会生成正式计划。',
+                // 只写用户作选择需要的事实：哪些内容会发出去、哪些在本机完成、
+                // 什么情况下不会生成正式计划。不写内部流程术语。
+                '分块后的材料会分别发送给当前配置的模型（联网）；分块与结果合并'
+                '在本机完成。部分块失败或材料覆盖不完整时不会生成正式计划。',
                 key: const Key('chunked-network-boundary'),
                 style: TextStyle(fontSize: 12, color: TsColors.textSecondary),
               ),
@@ -350,6 +386,47 @@ class _ChunkedAnalysisDialogState extends State<ChunkedAnalysisDialog> {
               style: TextStyle(fontSize: 12, color: TsColors.blocked),
             ),
           ),
+        // 0.5.1 分组：确认前展示建议的大任务→小任务关系；取消/关闭不产生版本。
+        if (preview.groups.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            '建议组织关系（大任务 → 小任务）',
+            key: const Key('chunked-preview-groups-title'),
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: TsColors.textFaint),
+          ),
+          for (final group in preview.groups)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                _groupLine(preview, view, group),
+                key: Key('chunked-preview-group-${group.candidateId}'),
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: group.isEmpty ? TsColors.textFaint : TsColors.textPrimary,
+                ),
+              ),
+            ),
+          if (_ungroupedCount(preview, view) > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '未分组候选任务 ${_ungroupedCount(preview, view)} 个（保持未分组，可稍后手动归组）',
+                key: const Key('chunked-preview-ungrouped'),
+                style: TextStyle(fontSize: 11.5, color: TsColors.textFaint),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              '分组只是建议：确认后才会随计划版本提交；取消或关闭不会修改现有计划。',
+              style: TextStyle(fontSize: 11.5, color: TsColors.textFaint),
+            ),
+          ),
+        ],
         for (final task in preview.tasks)
           Padding(
             padding: const EdgeInsets.only(top: 4),
@@ -413,6 +490,42 @@ class _ChunkedAnalysisDialogState extends State<ChunkedAnalysisDialog> {
           ),
       ],
     );
+  }
+
+  /// 预览中的一行候选组：组名 + 成员任务名；空成员/被排除成员如实标注。
+  String _groupLine(
+      DraftPlanPreview preview, ChunkedPreviewView view, DraftGroupCandidate group) {
+    final namesById = <String, String>{
+      for (final task in preview.tasks) task.candidateId: task.name,
+    };
+    final members = <String>[];
+    var excluded = 0;
+    for (final id in group.memberCandidateIds) {
+      if (view.excludedCandidateIds.contains(id)) {
+        excluded++;
+        continue;
+      }
+      final name = namesById[id];
+      if (name != null && name.isNotEmpty) members.add(name);
+    }
+    final suffix = excluded > 0 ? '（另有 $excluded 个成员已被排除）' : '';
+    if (members.isEmpty) {
+      return '${group.name}：无有效成员，不会提交$suffix';
+    }
+    return '${group.name}：${members.join('、')}$suffix';
+  }
+
+  /// 未被任何候选组包含的（未排除）候选任务数量。
+  int _ungroupedCount(DraftPlanPreview preview, ChunkedPreviewView view) {
+    final grouped = <String>{
+      for (final group in preview.groups)
+        for (final id in group.memberCandidateIds)
+          if (!view.excludedCandidateIds.contains(id)) id,
+    };
+    return preview.tasks
+        .where((t) => !grouped.contains(t.candidateId))
+        .where((t) => !view.excludedCandidateIds.contains(t.candidateId))
+        .length;
   }
 
   Widget _row(String label, String value) {
