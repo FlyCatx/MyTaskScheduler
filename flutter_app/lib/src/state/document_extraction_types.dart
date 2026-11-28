@@ -6,7 +6,7 @@
 // Nothing in this library touches the network, executes macros/scripts or
 // opens external links.
 //
-// Budgets are deliberately *split* (R3+ / task 06 A):
+// Budgets are deliberately *split*:
 //   * [DocumentExtractionLimits.maxSourceFileBytes]     — container bytes;
 //   * [DocumentExtractionLimits.maxExtractedTextUtf8Bytes] — extracted text;
 //   * [DocumentExtractionLimits.maxZipEntryBytes] / [DocumentExtractionLimits.maxTotalUncompressedBytes]

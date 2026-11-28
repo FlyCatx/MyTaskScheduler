@@ -9,7 +9,7 @@
 //     可用并返回 false + lastError；
 //   * remove 只删自己的快照，不碰其他来源；
 //   * 指纹（fingerprint）= 启用来源的 id+revision+contentHash 的稳定哈希，
-//     供 T-D 做“外部日历过期/迟到结果”判断。
+//     供“外部日历过期/迟到结果”判断。
 //
 // 只读语义：本层永不修改原始 ICS 文件，也不向任何远程服务发请求。
 
@@ -159,7 +159,7 @@ class ExternalCalendarService extends ChangeNotifier {
   String get fingerprint => fingerprintOf(
       _sources.where((s) => s.enabled).map((s) => s.id));
 
-  /// 指定来源集合的稳定指纹（T-D 做“某会话关联来源”的过期判断用）。
+  /// 指定来源集合的稳定指纹（用于“某会话关联来源”的过期判断）。
   ///
   /// 未启用/不存在的 id 不参与计算；空集合返回固定哈希（稳定、非空）。
   String fingerprintOf(Iterable<String> sourceIds) {

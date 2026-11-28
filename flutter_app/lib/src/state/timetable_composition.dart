@@ -1,6 +1,6 @@
 // 运行时“合成时间表”：手工权威时间表 + 外部日历忙碌（只读）。
 //
-// 产品规则（第二轮 P1）：
+// 产品规则：
 //   * 外部日历只做**只读**约束。合成结果只存在于内存/请求负载里，绝不写回
 //     `conversation.calendarDraft` 或 `version.timetable`；
 //   * 合成条目的 `state=occupied`、`origin=external`、标题固定为匿名串

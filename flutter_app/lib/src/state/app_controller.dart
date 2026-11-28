@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import '../app_info.dart';
 import '../ffi/native_gateway.dart';
 import '../model/calendar.dart';
 import '../model/calendar_proposals.dart';
@@ -17,6 +18,7 @@ import '../model/external_calendar.dart';
 import '../model/plan.dart';
 import '../model/session.dart';
 import '../model/settings.dart';
+import '../model/task_group.dart';
 import '../model/timetable.dart';
 import 'analysis/analysis.dart';
 import 'analysis/chunked_plan_transport.dart';
@@ -44,6 +46,7 @@ import 'session_store.dart';
 import 'settings_controller.dart';
 import 'signature.dart';
 import 'storage_root.dart';
+import 'task_groups.dart';
 import 'task_interaction.dart';
 import 'timetable_composition.dart';
 
@@ -224,6 +227,19 @@ class AppController extends ChangeNotifier {
 
   final TaskInteraction interaction = TaskInteraction();
   final ConversationCommitGate gate = ConversationCommitGate();
+
+  /// 任务 02 注册的“提交前确认建议组织关系”回调（UI/bootstrap 注入；null = 不确认）。
+  ///
+  /// 普通分析提交在写盘前 await 它；返回 false = 用户选择保留原归属、不采用候选组。
+  /// 需要“采用 AI 对已有归属的调整”时改用 [groupCommitDecisionHook]（决策对象）。
+  Future<bool> Function(TaskGroupCommitPreview preview)? groupCommitPreviewHook;
+
+  /// 任务 02 的完整决策入口（优先于 [groupCommitPreviewHook]；两处分析提交共用）。
+  ///
+  /// 返回 null = 取消/保留原归属；返回决策 = 按 `adoptAiGroups/regroupExisting/
+  /// acceptedRegroupTaskIds` 采用候选组（commit 会用最终决策重算组表一次）。
+  Future<TaskGroupCommitDecision?> Function(TaskGroupCommitPreview preview)?
+      groupCommitDecisionHook;
 
   final List<ConversationSummary> _summaries = [];
   final Map<String, Conversation> _cache = {};
@@ -1762,6 +1778,13 @@ class AppController extends ChangeNotifier {
         c.draftText,
         externalFingerprint: externalFingerprint,
         externalSourcesRef: externalSourcesRef,
+        // 0.5.1：分块预览提交同样在写盘前确认建议组织关系（修订冲突时列出拟调整项；
+        // 选“保留原归属”只继承基线组表，任务照常提交）。
+        // 决策钩子（可“采用 AI 对已有归属的调整”）优先；旧的 bool 钩子保持兼容。
+        decideGroups: groupCommitDecisionHook,
+        confirmGroups: groupCommitDecisionHook == null
+            ? groupCommitPreviewHook
+            : null,
       );
     } finally {
       gate.finish(ticket);
@@ -2413,8 +2436,8 @@ class AppController extends ChangeNotifier {
 
   /// 某会话实际关联来源集合的指纹（顺序无关，跳过停用/不存在的来源）。
   ///
-  /// 服务不可用时返回空串（与 [externalFingerprint] 一致）。空集合返回 T-C 的
-  /// 稳定哈希（非空），因此“关联来源从无到有”也会被识别为变化。
+  /// 服务不可用时返回空串（与 [externalFingerprint] 一致）。空集合返回稳定哈希
+  /// （非空），因此“关联来源从无到有”也会被识别为变化。
   String externalFingerprintFor(Conversation conversation) {
     final service = externalCalendar;
     if (service == null) return '';
@@ -3192,6 +3215,33 @@ class AppController extends ChangeNotifier {
           : '前置：${t.dependsOn.map((d) => version.plan.taskById(d)?.name ?? d).join('、')}';
       buf.writeln('- id=${t.id} 名称=${t.name}（$state，$hours，$deps）');
     }
+    // 0.5.1：把当前版本的分组表一起交给模型，修订时才能“保留用户改组结果”。
+    // 格式稳定、只含真实任务 ID/名称；未分组任务单列，便于模型区分“没有组”与
+    // “组里没有成员”。空组也会出现（名称后标注“暂无任务”）。
+    final groups = normalizeGroups(
+      version.groups,
+      liveTaskIds: version.tasks.map((t) => t.id),
+    );
+    if (groups.isNotEmpty) {
+      buf.writeln('分组（大任务）：');
+      final nameOf = <String, String>{
+        for (final t in version.tasks) t.id: t.name,
+      };
+      for (final group in groups) {
+        final members = group.taskIds
+            .map((id) => 'id=$id ${nameOf[id] ?? ''}'.trim())
+            .join('、');
+        buf.writeln('- 组 id=${group.id} 名称=${group.name} '
+            '成员：${group.isEmpty ? '暂无任务' : members}');
+      }
+      final grouped = <String>{for (final g in groups) ...g.taskIds};
+      final ungrouped =
+          version.tasks.where((t) => !grouped.contains(t.id)).toList();
+      if (ungrouped.isNotEmpty) {
+        buf.writeln('未分组任务：'
+            '${ungrouped.map((t) => 'id=${t.id} ${t.name}').join('、')}');
+      }
+    }
     return buf.toString();
   }
 
@@ -3359,6 +3409,12 @@ class AppController extends ChangeNotifier {
         scheduleDateTo: run.scheduleDateTo,
         scheduleTimezoneId: run.scheduleTimezoneId,
         scheduleTimezoneOffsetMinutes: run.scheduleTimezoneOffsetMinutes,
+        // 普通分析：02 注册的预览确认（无候选组时上层应直接返回 true/不弹窗）。
+        // 决策钩子（可“采用 AI 对已有归属的调整”）优先；旧的 bool 钩子保持兼容。
+        decideGroups: groupCommitDecisionHook,
+        confirmGroups: groupCommitDecisionHook == null
+            ? groupCommitPreviewHook
+            : null,
       );
       _statusMessage = commit.warning == null
           ? '${commit.message}$cleanupNote'
@@ -3396,6 +3452,26 @@ class AppController extends ChangeNotifier {
     String scheduleDateTo = '',
     String scheduleTimezoneId = '',
     int scheduleTimezoneOffsetMinutes = 0,
+    // ---- 0.5.1 分组协议（任务 02 使用；不传 = 继承上一版本的人工归属）----
+    /// AI 候选组（成员用模型候选 ID 表达）；提交时映射成稳定任务 ID。
+    List<TaskGroupProposal> proposedGroups = const <TaskGroupProposal>[],
+    /// 修订场景：是否允许候选组调整“已有归属”。默认 false = 保留人工/AI 旧归属，
+    /// 仅给新任务分组；02 在用户明确确认调整后传 true。
+    bool allowRegroupExisting = false,
+    /// 高级入口：拿到 `reconciled.modelIdToStableId` 与当前有效任务 ID 后，由 02 直接
+    /// 解析成稳定 ID 的最终组表（用于冲突已由用户确认的场景）。
+    /// 返回 null = 用户选择“保留原归属/不采用候选组”→ 只继承基线组表。
+    List<TaskGroup>? Function(Map<String, String> modelIdToStableId,
+            Set<String> liveTaskIds)?
+        resolveCommittedGroups,
+    /// 提交前预览接缝（普通分析“确认建议组织关系”用）：commit 在写盘前 await。
+    /// 返回 false = 用户选择保留原归属/不采用 AI 分组，commit 仅继承基线组表继续提交。
+    Future<bool> Function(TaskGroupCommitPreview preview)? confirmGroups,
+    /// 完整决策接缝（优先于 [confirmGroups]）：返回 null = 保留原归属；返回决策则按
+    /// `adoptAiGroups/regroupExisting/acceptedRegroupTaskIds` 重算最终组表。
+    /// 与 [resolveCommittedGroups] 同时提供时以 resolve 为准（不再询问）。
+    Future<TaskGroupCommitDecision?> Function(TaskGroupCommitPreview preview)?
+        decideGroups,
   }) async {
     final plan = outcome.plan;
     final latest = await _loadFor(ticket.conversationId);
@@ -3485,6 +3561,139 @@ class AppController extends ChangeNotifier {
     }).toList(growable: false);
 
     final liveIds = reconciled.tasks.map((t) => t.id).toSet();
+
+    // ---- 0.5.1 分组提交：继承旧归属（人工优先）+ 合并 AI 候选组 ----------
+    final baseGroups = base?.groups ?? const <TaskGroup>[];
+    final baseSources =
+        base?.groupAssignmentSources ?? const <String, String>{};
+    TaskGroupMergeResult inheritedGroupMerge() {
+      final inherited = inheritGroups(baseGroups, liveTaskIds: liveIds);
+      final sources = <String, String>{};
+      for (final group in inherited) {
+        for (final taskId in group.taskIds) {
+          sources[taskId] =
+              _normalizedGroupSource(baseSources[taskId]) ?? kGroupSourceUser;
+        }
+      }
+      return TaskGroupMergeResult(
+        groups: inherited,
+        sources: Map<String, String>.unmodifiable(sources),
+      );
+    }
+
+    // 02 不显式传候选组时，从 result plan JSON 容错解析（普通/分块共用）。
+    final candidateProposals = proposedGroups.isNotEmpty
+        ? proposedGroups
+        : TaskGroupProposal.listFromJson(plan['groups']);
+    TaskGroupMergeResult mergeWith({
+      bool allowRegroup = false,
+      Set<String> acceptedRegroupTaskIds = const <String>{},
+    }) =>
+        mergeProposedGroups(
+          baseGroups: baseGroups,
+          proposals: candidateProposals,
+          modelIdToStableId: reconciled.modelIdToStableId,
+          liveTaskIds: liveIds,
+          baseSources: baseSources,
+          allowRegroupExisting: allowRegroup,
+          acceptedRegroupTaskIds: acceptedRegroupTaskIds,
+        );
+    // resolveCommittedGroups 一旦提供，就以它的结果为准：
+    // * 返回 null = 用户选择“保留原归属/不采用候选组”→ 只继承基线组表；
+    // * 返回非空组表 = 用户逐项确认后的最终结果（严格校验，非法整单拒绝）。
+    final resolveGroups = resolveCommittedGroups;
+    final resolveRequested = resolveGroups != null;
+    final resolvedGroups = resolveGroups == null
+        ? null
+        : resolveGroups(
+            Map<String, String>.unmodifiable(reconciled.modelIdToStableId),
+            Set<String>.unmodifiable(liveIds));
+    TaskGroupMergeResult committedGroups;
+    if (resolveRequested && resolvedGroups == null) {
+      committedGroups = inheritedGroupMerge();
+    } else if (resolvedGroups != null) {
+      // 02 已按用户确认结果解析成稳定 ID 的最终组表：严格校验，失败不提交。
+      final validation =
+          validateGroups(resolvedGroups, liveTaskIds: liveIds);
+      if (!validation.ok) {
+        return PlanCommitResult(
+          status: PlanCommitStatus.rejected,
+          message: '分组数据无效，本次结果未采纳：${validation.error}',
+        );
+      }
+      final oldMembership = <String, String>{};
+      for (final group in inheritGroups(baseGroups, liveTaskIds: liveIds)) {
+        for (final taskId in group.taskIds) {
+          oldMembership[taskId] = group.id;
+        }
+      }
+      final sources = <String, String>{};
+      for (final group in validation.normalized) {
+        for (final taskId in group.taskIds) {
+          final unchanged = oldMembership[taskId] == group.id;
+          sources[taskId] = unchanged
+              ? (_normalizedGroupSource(baseSources[taskId]) ?? kGroupSourceUser)
+              : kGroupSourceUser;
+        }
+      }
+      committedGroups = TaskGroupMergeResult(
+        groups: validation.normalized,
+        sources: Map<String, String>.unmodifiable(sources),
+      );
+    } else {
+      committedGroups = mergeWith(allowRegroup: allowRegroupExisting);
+    }
+    // 普通分析可选“提交前预览组织关系”：写盘前等待用户决定。
+    // 优先使用返回决策对象的 decideGroups（可“采用 AI 对已有归属的调整”）；
+    // 未提供时保持旧 confirmGroups(bool) 语义。
+    final decisionGate = decideGroups;
+    if (!resolveRequested && decisionGate != null) {
+      final decision = await decisionGate(TaskGroupCommitPreview(
+        groups: committedGroups.groups,
+        sources: committedGroups.sources,
+        baseGroups: inheritGroups(baseGroups, liveTaskIds: liveIds),
+        unmappedModelIds: committedGroups.unmappedModelIds,
+        skippedProposals: committedGroups.skippedProposals,
+        proposals: List<TaskGroupProposal>.unmodifiable(candidateProposals),
+        modelIdToStableId:
+            Map<String, String>.unmodifiable(reconciled.modelIdToStableId),
+        // 0.5.2：本轮待确认计划的展示标题（含新生成未提交任务），供 02 按 ID 显示真实名称。
+        taskNamesById: <String, String>{
+          for (final t in reconciled.tasks) t.id: t.name,
+        },
+      ));
+      if (decision == null || !decision.adoptAiGroups) {
+        // “取消/保留原归属”：候选组一个都不建，任务照常提交。
+        committedGroups = inheritedGroupMerge();
+      } else if (decision.regroupExisting ||
+          decision.acceptedRegroupTaskIds.isNotEmpty) {
+        // 用户明确同意调整（全部或逐项）：按最终决策重算一次组表。
+        committedGroups = mergeWith(
+          allowRegroup: decision.regroupExisting,
+          acceptedRegroupTaskIds: decision.acceptedRegroupTaskIds,
+        );
+      }
+    } else if (confirmGroups != null) {
+      final accepted = await confirmGroups(TaskGroupCommitPreview(
+        groups: committedGroups.groups,
+        sources: committedGroups.sources,
+        baseGroups: inheritGroups(baseGroups, liveTaskIds: liveIds),
+        unmappedModelIds: committedGroups.unmappedModelIds,
+        skippedProposals: committedGroups.skippedProposals,
+        proposals: List<TaskGroupProposal>.unmodifiable(candidateProposals),
+        modelIdToStableId:
+            Map<String, String>.unmodifiable(reconciled.modelIdToStableId),
+        // 0.5.2：同一字段也给旧 confirmGroups(bool) 接缝，预览可显示真实任务名称。
+        taskNamesById: <String, String>{
+          for (final t in reconciled.tasks) t.id: t.name,
+        },
+      ));
+      if (!accepted) {
+        // 明确“保留原归属”：候选组一个都不建，任务照常提交。
+        committedGroups = inheritedGroupMerge();
+      }
+    }
+
     final inheritedTimetable =
         (base?.timetable ?? c.calendarDraft)?.inheritedBy(liveIds);
     CalendarSchedule committedCalendar;
@@ -3515,6 +3724,9 @@ class AppController extends ChangeNotifier {
       notes: notes,
       removedCompleted: reconciled.removedCompleted,
       reviewNotes: reconciled.reviewNotes,
+      // 0.5.1：分组表随版本一起提交（组 + 成员是一次原子修改）。
+      groups: committedGroups.groups,
+      groupAssignmentSources: committedGroups.sources,
       commitReason: ticket.baseVersionId == null ? 'initial' : 'supplement',
       // Provenance of the committed plan; `null` (unknown) when the native layer did not
       // report a source — never guessed from the current settings.
@@ -3854,6 +4066,655 @@ class AppController extends ChangeNotifier {
     return ok;
   }
 
+  // ------------------------------------------------ 任务分组（0.5.1 任务 01）
+  //
+  // 组表是版本内元数据：读写都走正式版本保存路径（_applyTasks），一次提交
+  // 组 + 成员关系；任何校验/重算/落盘失败都保留原版本，不留“半套分组”。
+  // 人工归组不修改任务 ID、执行签名、依赖、排程片段与执行记录。
+
+  /// 当前查看版本的分组表（已按当前任务集合规范化；历史版本同样可读）。
+  List<TaskGroup> get taskGroups {
+    final v = _viewVersion;
+    if (v == null) return const <TaskGroup>[];
+    return normalizeGroups(
+      v.groups,
+      liveTaskIds: v.tasks.map((t) => t.id),
+    );
+  }
+
+  /// 任务所属组 ID；未分组/未知任务返回 null。
+  String? taskGroupIdForTask(String taskId) =>
+      taskGroupIdOf(taskGroups, taskId);
+
+  /// 组 ID → 组名（找不到返回 null）。
+  String? taskGroupNameOf(String groupId) {
+    for (final group in taskGroups) {
+      if (group.id == groupId) return group.name;
+    }
+    return null;
+  }
+
+  /// 当前版本的分组映射视图（任务 02 预览/冲突用；只读）。
+  ///
+  /// [modelIdToStableId] 由调用方在拿到 reconciled 映射后传入；这里只负责把
+  /// “任务→组/组名/归属来源”整理成只读结构。
+  TaskGroupMapping buildCurrentTaskGroupMapping({
+    Map<String, String> modelIdToStableId = const <String, String>{},
+  }) {
+    final v = _viewVersion;
+    if (v == null) {
+      return TaskGroupMapping(
+        modelIdToStableId: Map<String, String>.unmodifiable(modelIdToStableId),
+        groupByTaskId: const <String, String>{},
+        groupNames: const <String, String>{},
+        assignmentSources: const <String, String>{},
+      );
+    }
+    return buildTaskGroupMapping(
+      version: v,
+      modelIdToStableId: modelIdToStableId,
+      liveTaskIds: v.tasks.map((t) => t.id),
+    );
+  }
+
+  /// 一次性提交组表（可同时提交任务列表，供任务 03 建组+建任务/删除组使用）。
+  ///
+  /// * [expectedRevision] 是开始编辑时的版本 revision：期间版本已变化时拒绝，
+  ///   连续点击/重试不会产生重复组（第二次提交看到 revision 不匹配）。
+  /// * 组表与成员按 [groups] 原样校验（重复 ID/空名/悬空引用/一个任务多组 → 拒绝）；
+  /// * [tasks] 非空时与组表在同一次版本提交里落盘；
+  /// * 归属来源自动更新：成员归属与旧版本不同的任务记为 `user`，未变保留原来源。
+  Future<TaskGroupEditResult> applyTaskGroups({
+    required List<TaskGroup> groups,
+    List<TaskRecord>? tasks,
+    String label = '调整任务分组',
+    int? expectedRevision,
+    Map<String, String>? groupAssignmentSources,
+  }) async {
+    final v = _viewVersion;
+    if (!canEditPlan || v == null) {
+      return const TaskGroupEditResult(
+        ok: false,
+        message: '当前是历史版本或正在分析，分组改动不会保存',
+      );
+    }
+    if (expectedRevision != null && v.revision != expectedRevision) {
+      return TaskGroupEditResult(
+        ok: false,
+        message: '计划已变化（rev ${v.revision}，编辑开始时为 rev $expectedRevision），'
+            '请刷新后重试',
+        revision: v.revision,
+      );
+    }
+    final nextTasks = tasks ?? v.tasks;
+    final liveTaskIds = nextTasks.map((t) => t.id).toSet();
+    final validation = validateGroups(groups, liveTaskIds: liveTaskIds);
+    if (!validation.ok) {
+      return TaskGroupEditResult(
+        ok: false,
+        message: '分组数据无效：${validation.error}',
+      );
+    }
+    final normalized = validation.normalized;
+    // 成员归属变化才标 user；未变化保留旧来源（AI 提议的继续是 ai）。
+    final oldGroups = normalizeGroups(v.groups, liveTaskIds: liveTaskIds);
+    final oldMembership = <String, String>{};
+    for (final group in oldGroups) {
+      for (final taskId in group.taskIds) {
+        oldMembership[taskId] = group.id;
+      }
+    }
+    final sources = <String, String>{};
+    for (final group in normalized) {
+      for (final taskId in group.taskIds) {
+        final explicit = groupAssignmentSources?[taskId];
+        final unchanged = oldMembership[taskId] == group.id;
+        if (unchanged) {
+          sources[taskId] =
+              _normalizedGroupSource(v.groupAssignmentSources[taskId]) ??
+                  kGroupSourceUser;
+        } else {
+          sources[taskId] =
+              _normalizedGroupSource(explicit) ?? kGroupSourceUser;
+        }
+      }
+    }
+    // 任务列表变化（建/删任务）时，排程片段与时间表跟随仍然存在的任务；手工片段
+    // 不因分组编辑被重算：只有真正删除任务才丢它自己的片段/表项。
+    final next = v.copyWith(
+      tasks: nextTasks,
+      groups: normalized,
+      groupAssignmentSources: sources,
+      calendar:
+          tasks == null ? v.calendar : v.calendar.inheritedBy(liveTaskIds),
+      timetable: tasks == null ? v.timetable : v.timetable?.inheritedBy(liveTaskIds),
+      revision: v.revision + 1,
+    );
+    // 空计划（还没有任务）没有 C 校验输入：只保存组表，不调用 _compute，
+    // 否则“先建大任务、再加小任务”的第一步会被空任务列表挡住。
+    if (nextTasks.isEmpty) {
+      return _saveGroupsForEmptyPlan(next, normalized, label);
+    }
+    final ok = await _applyTasks(next);
+    if (!ok) {
+      return TaskGroupEditResult(
+        ok: false,
+        message: _errorMessage ?? '分组未保存，原计划保持不变',
+      );
+    }
+    _rememberTaskUndo(v, v.revision + 1);
+    _statusMessage = '$label：已保存';
+    _errorMessage = null;
+    _notify();
+    return TaskGroupEditResult(
+      ok: true,
+      message: _statusMessage!,
+      groups: normalized,
+      revision: v.revision + 1,
+    );
+  }
+
+  /// 空计划（任务列表为空）保存组表：没有 C 校验输入，跳过 `_compute`，只做
+  /// 原子落盘 + 内存发布 + 索引刷新。空计划不进入撤销栈（撤销需要 C 重算）。
+  Future<TaskGroupEditResult> _saveGroupsForEmptyPlan(
+    PlanVersion next,
+    List<TaskGroup> normalized,
+    String label,
+  ) async {
+    final c = _conversation;
+    if (c == null || c.versions.isEmpty) {
+      return const TaskGroupEditResult(ok: false, message: '当前没有可编辑的计划');
+    }
+    final updated = c.copyWith(
+      versions: c.versions
+          .map((v) => v.id == next.id ? next : v)
+          .toList(growable: false),
+      updatedAt: DateTime.now(),
+      activityAt: DateTime.now(),
+    );
+    try {
+      await store.saveConversation(updated);
+    } catch (e) {
+      _errorMessage = '分组未能写入本地存储：$e';
+      _statusMessage = '保存失败，原计划保持不变';
+      _notify();
+      return TaskGroupEditResult(ok: false, message: _errorMessage!);
+    }
+    _conversation = updated;
+    _cache[c.id] = updated;
+    _viewVersion = next;
+    _display = null;
+    _reindexSummaries();
+    try {
+      await store.saveIndex(_summaries);
+    } catch (_) {}
+    _statusMessage = '$label：已保存';
+    _errorMessage = null;
+    _notify();
+    return TaskGroupEditResult(
+      ok: true,
+      message: _statusMessage!,
+      groups: normalized,
+      revision: next.revision,
+    );
+  }
+
+  /// 新建组（可指定成员任务；重复点击由 [expectedRevision] 防重）。
+  ///
+  /// 空计划（会话还没有版本）也可以先建组：会建立 `tasks: []` 的首个版本（不调用
+  /// C 校验，`display == null`），随后用 [createTask] 往里加小任务。
+  Future<TaskGroupEditResult> createTaskGroup({
+    required String name,
+    List<String> taskIds = const <String>[],
+    int? expectedRevision,
+  }) async {
+    final c = _conversation;
+    final v = _viewVersion;
+    if (v == null || c == null || c.versions.isEmpty) {
+      return _createFirstVersionWithGroup(name,
+          taskIds: taskIds, expectedRevision: expectedRevision);
+    }
+    final next = createTaskGroupIn(
+      taskGroups,
+      name: name,
+      taskIds: taskIds,
+      liveTaskIds: v.tasks.map((t) => t.id),
+    );
+    return applyTaskGroups(
+      groups: next,
+      label: '新建大任务',
+      expectedRevision: expectedRevision ?? v.revision,
+    );
+  }
+
+  /// 空计划建首版本（只有组、没有任务）。任务列表为空时 C 校验不适用，因此这里不调用
+  /// `_compute`；界面用 `display == null` + `taskGroups` 渲染空计划分组。
+  Future<TaskGroupEditResult> _createFirstVersionWithGroup(
+    String name, {
+    required List<String> taskIds,
+    int? expectedRevision,
+  }) async {
+    final c = _conversation;
+    if (c == null) {
+      return const TaskGroupEditResult(ok: false, message: '请先创建会话');
+    }
+    if (hasActiveRunForCurrent) {
+      return const TaskGroupEditResult(
+          ok: false, message: '分析进行中，暂不能编辑分组');
+    }
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      return const TaskGroupEditResult(ok: false, message: '分组名称不能为空');
+    }
+    if (trimmed.length > kMaxTaskGroupNameLength) {
+      return const TaskGroupEditResult(
+          ok: false, message: '分组名称不能超过 $kMaxTaskGroupNameLength 个字');
+    }
+    final version = PlanVersion(
+      id: IdGenerator.next('ver'),
+      conversationId: c.id,
+      revision: 0,
+      createdAt: DateTime.now(),
+      summary: '',
+      tasks: const <TaskRecord>[],
+      groups: <TaskGroup>[
+        TaskGroup(
+          id: newTaskGroupId(),
+          name: trimmed,
+          order: 0,
+          taskIds: const <String>[],
+        ),
+      ],
+    );
+    final updated = c.copyWith(
+      versions: <PlanVersion>[version],
+      currentVersionId: version.id,
+      updatedAt: DateTime.now(),
+      activityAt: DateTime.now(),
+    );
+    try {
+      await store.saveConversation(updated);
+    } catch (e) {
+      _errorMessage = '分组未能写入本地存储：$e';
+      _statusMessage = '保存失败，计划未变化';
+      _notify();
+      return TaskGroupEditResult(ok: false, message: _errorMessage!);
+    }
+    _conversation = updated;
+    _cache[c.id] = updated;
+    _viewVersion = version;
+    _display = null;
+    _reindexSummaries();
+    try {
+      await store.saveIndex(_summaries);
+    } catch (_) {}
+    _statusMessage = '新建大任务：已保存';
+    _errorMessage = null;
+    _notify();
+    return TaskGroupEditResult(
+      ok: true,
+      message: _statusMessage!,
+      groups: version.groups,
+      revision: 0,
+    );
+  }
+
+  /// 只读预览：删除组会影响的小任务数量与阻塞原因（任务 03 对话框展示用）。
+  ///
+  /// 保护规则与 [deleteTaskGroup] 的 `deleteTasks` 模式一致：非成员任务仍依赖成员、
+  /// 成员有执行记录或正在计时、删除后计划没有任务 → 阻塞（`blockedReason` 有可读原因）。
+  TaskGroupDeletePreview previewDeleteTaskGroup(String groupId) {
+    final v = _viewVersion;
+    final group = taskGroups.where((g) => g.id == groupId).toList();
+    if (v == null || group.isEmpty) {
+      return TaskGroupDeletePreview(
+        groupId: groupId,
+        groupExists: false,
+        memberTaskIds: const <String>[],
+        blockedReason: v == null ? '当前没有可编辑的计划' : '分组不存在或已删除',
+      );
+    }
+    final memberIds =
+        group.first.taskIds.where((id) => v.tasks.any((t) => t.id == id)).toList();
+    final memberSet = memberIds.toSet();
+    final dependents = <String>[
+      for (final t in v.tasks)
+        if (!memberSet.contains(t.id) && t.dependsOn.any(memberSet.contains))
+          t.id,
+    ];
+    final activeTaskId = timer?.active?.taskId;
+    final recordTaskIds = <String>{
+      for (final r in executionRecords)
+        if (!r.isDeleted && memberSet.contains(r.taskId)) r.taskId,
+    }.toList();
+    String? blockedReason;
+    if (activeTaskId != null && memberSet.contains(activeTaskId)) {
+      blockedReason = '有任务正在计时，不能连同小任务删除；请先结束计时';
+    } else if (dependents.isNotEmpty) {
+      blockedReason =
+          '仍有 ${dependents.length} 个组外任务依赖这些任务，不能连同小任务删除';
+    } else if (recordTaskIds.isNotEmpty) {
+      blockedReason =
+          '这些任务有 ${recordTaskIds.length} 项执行记录，不能连同小任务删除；请先处理执行记录';
+    } else if (memberIds.isNotEmpty && v.tasks.length == memberIds.length) {
+      blockedReason = '删除后计划将没有任务，不能连同小任务删除';
+    }
+    return TaskGroupDeletePreview(
+      groupId: groupId,
+      groupExists: true,
+      memberTaskIds: List<String>.unmodifiable(memberIds),
+      blockingDependentTaskIds: List<String>.unmodifiable(dependents),
+      tasksWithExecutionRecords: List<String>.unmodifiable(recordTaskIds),
+      blockedReason: blockedReason,
+    );
+  }
+
+  /// 删除组（两种模式共用入口；一次版本提交，失败不留半删）。
+  ///
+  /// * [TaskGroupDeleteMode.keepTasks]：只删除组条目，成员任务回到未分组；
+  /// * [TaskGroupDeleteMode.deleteTasks]：先做依赖/执行记录/计时保护检查，再在同一
+  ///   次版本提交里删除组成员任务与组条目；任一约束失败都不删除任何成员。
+  Future<TaskGroupEditResult> deleteTaskGroup(
+    String groupId, {
+    required TaskGroupDeleteMode mode,
+    int? expectedRevision,
+  }) async {
+    if (mode == TaskGroupDeleteMode.keepTasks) {
+      return deleteTaskGroupKeepTasks(groupId,
+          expectedRevision: expectedRevision);
+    }
+    final v = _viewVersion;
+    if (v == null) {
+      return const TaskGroupEditResult(ok: false, message: '当前没有可编辑的计划');
+    }
+    final preview = previewDeleteTaskGroup(groupId);
+    if (!preview.groupExists) {
+      return TaskGroupEditResult(ok: false, message: preview.blockedReason ?? '分组不存在或已删除');
+    }
+    final blocked = preview.blockedReason;
+    if (blocked != null) {
+      return TaskGroupEditResult(ok: false, message: blocked);
+    }
+    final memberSet = preview.memberTaskIds.toSet();
+    final remaining =
+        v.tasks.where((t) => !memberSet.contains(t.id)).toList(growable: false);
+    final remainingIds = remaining.map((t) => t.id);
+    final nextGroups = removeTaskGroupKeepMembers(
+      taskGroups,
+      groupId: groupId,
+      liveTaskIds: remainingIds,
+    );
+    final applied = await applyTaskGroups(
+      groups: nextGroups,
+      tasks: remaining,
+      label: '删除大任务（连同小任务）',
+      expectedRevision: expectedRevision ?? v.revision,
+    );
+    if (!applied.ok) return applied;
+    return TaskGroupEditResult(
+      ok: true,
+      message: applied.message,
+      groups: applied.groups,
+      revision: applied.revision,
+      removedTaskIds: preview.memberTaskIds,
+    );
+  }
+
+  /// 在组内/空计划新建小任务；任务 ID 由本地生成，执行签名由内容计算。
+  ///
+  /// 空计划（无版本）会自动创建首个版本；正常计划与组表一次提交，失败原计划不变。
+  Future<TaskCreateResult> createTask({
+    required String name,
+    String? groupId,
+    double? estimatedHours,
+    String? deadline,
+    List<String> dependsOn = const <String>[],
+    int? expectedRevision,
+  }) async {
+    final c = _conversation;
+    if (c == null) {
+      return const TaskCreateResult(ok: false, message: '请先创建会话');
+    }
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      return const TaskCreateResult(ok: false, message: '任务名称不能为空');
+    }
+    final targetGroupId = groupId?.trim() ?? '';
+    if (targetGroupId.isNotEmpty &&
+        !taskGroups.any((g) => g.id == targetGroupId)) {
+      return const TaskCreateResult(ok: false, message: '分组不存在或已删除');
+    }
+    final v = _viewVersion;
+    if (v == null || c.versions.isEmpty) {
+      if (hasActiveRunForCurrent) {
+        return const TaskCreateResult(
+            ok: false, message: '分析进行中，暂不能编辑任务');
+      }
+      if (targetGroupId.isNotEmpty) {
+        return const TaskCreateResult(
+            ok: false, message: '请先创建大任务，再在其中新建小任务');
+      }
+      final task = TaskRecord(
+        id: IdGenerator.next('task'),
+        name: trimmed,
+        estimatedHours: estimatedHours,
+        deadline: deadline,
+        executionSignature: '',
+      );
+      final version = PlanVersion(
+        id: IdGenerator.next('ver'),
+        conversationId: c.id,
+        revision: 0,
+        createdAt: DateTime.now(),
+        summary: '',
+        tasks: <TaskRecord>[task],
+      );
+      final snapshot = _compute(version.plan);
+      if (snapshot == null) {
+        return TaskCreateResult(
+            ok: false, message: _errorMessage ?? '任务未能通过计划校验');
+      }
+      final updated = c.copyWith(
+        versions: <PlanVersion>[version],
+        currentVersionId: version.id,
+        updatedAt: DateTime.now(),
+        activityAt: DateTime.now(),
+      );
+      try {
+        await store.saveConversation(updated);
+      } catch (e) {
+        _errorMessage = '新任务未能写入本地存储：$e';
+        _statusMessage = '保存失败，计划未变化';
+        _notify();
+        return TaskCreateResult(ok: false, message: _errorMessage!);
+      }
+      _conversation = updated;
+      _cache[c.id] = updated;
+      _viewVersion = version;
+      _display = snapshot;
+      _reindexSummaries();
+      try {
+        await store.saveIndex(_summaries);
+      } catch (_) {}
+      _statusMessage = '已新建小任务';
+      _errorMessage = null;
+      _notify();
+      return TaskCreateResult(
+        ok: true,
+        message: _statusMessage!,
+        taskId: task.id,
+        versionId: version.id,
+      );
+    }
+    if (!canEditPlan) {
+      return const TaskCreateResult(
+          ok: false, message: '当前是历史版本或正在分析，任务改动不会保存');
+    }
+    if (expectedRevision != null && v.revision != expectedRevision) {
+      return TaskCreateResult(
+        ok: false,
+        message: '计划已变化（rev ${v.revision}，编辑开始时为 rev $expectedRevision），'
+            '请刷新后重试',
+      );
+    }
+    final knownTaskIds = v.tasks.map((t) => t.id).toSet();
+    final validDeps = <String>[
+      for (final dep in dependsOn)
+        if (knownTaskIds.contains(dep.trim())) dep.trim(),
+    ];
+    final task = TaskRecord(
+      id: IdGenerator.next('task'),
+      name: trimmed,
+      estimatedHours: estimatedHours,
+      deadline: deadline,
+      dependsOn: validDeps,
+      executionSignature: '',
+    );
+    final allTasks = <TaskRecord>[...v.tasks, task];
+    var nextGroups = taskGroups;
+    if (targetGroupId.isNotEmpty) {
+      nextGroups = assignTaskToGroup(
+        nextGroups,
+        taskId: task.id,
+        groupId: targetGroupId,
+        liveTaskIds: allTasks.map((t) => t.id),
+      );
+    }
+    final applied = await applyTaskGroups(
+      groups: nextGroups,
+      tasks: allTasks,
+      label: '新建小任务',
+      expectedRevision: v.revision,
+    );
+    if (!applied.ok) {
+      return TaskCreateResult(ok: false, message: applied.message);
+    }
+    return TaskCreateResult(
+      ok: true,
+      message: applied.message,
+      taskId: task.id,
+      versionId: v.id,
+    );
+  }
+
+  /// 重命名组（同名允许；空名/超长被拒绝）。
+  Future<TaskGroupEditResult> renameTaskGroup({
+    required String groupId,
+    required String name,
+    int? expectedRevision,
+  }) async {
+    final v = _viewVersion;
+    if (v == null) {
+      return const TaskGroupEditResult(ok: false, message: '当前没有可编辑的计划');
+    }
+    final List<TaskGroup> next;
+    try {
+      next = renameTaskGroupIn(
+        taskGroups,
+        groupId: groupId,
+        name: name,
+        liveTaskIds: v.tasks.map((t) => t.id),
+      );
+    } on ArgumentError catch (e) {
+      return TaskGroupEditResult(
+          ok: false, message: e.message?.toString() ?? '分组不存在');
+    }
+    return applyTaskGroups(
+      groups: next,
+      label: '重命名大任务',
+      expectedRevision: expectedRevision ?? v.revision,
+    );
+  }
+
+  /// 按给定组 ID 顺序重排。
+  Future<TaskGroupEditResult> reorderTaskGroups(
+    List<String> orderedIds, {
+    int? expectedRevision,
+  }) async {
+    final v = _viewVersion;
+    if (v == null) {
+      return const TaskGroupEditResult(ok: false, message: '当前没有可编辑的计划');
+    }
+    final next = reorderTaskGroupsIn(
+      taskGroups,
+      orderedIds: orderedIds,
+      liveTaskIds: v.tasks.map((t) => t.id),
+    );
+    return applyTaskGroups(
+      groups: next,
+      label: '调整分组顺序',
+      expectedRevision: expectedRevision ?? v.revision,
+    );
+  }
+
+  /// 把任务移入/移出分组（[groupId] 为 null = 移出）；任务 ID/依赖/签名不变。
+  Future<TaskGroupEditResult> moveTaskToGroup(
+    String taskId, {
+    required String? groupId,
+    int? expectedRevision,
+  }) async {
+    final v = _viewVersion;
+    if (v == null) {
+      return const TaskGroupEditResult(ok: false, message: '当前没有可编辑的计划');
+    }
+    final List<TaskGroup> next;
+    try {
+      next = assignTaskToGroup(
+        taskGroups,
+        taskId: taskId,
+        groupId: groupId,
+        liveTaskIds: v.tasks.map((t) => t.id),
+      );
+    } on ArgumentError catch (e) {
+      return TaskGroupEditResult(
+          ok: false, message: e.message?.toString() ?? '任务或分组不存在');
+    }
+    return applyTaskGroups(
+      groups: next,
+      label: '调整任务归属',
+      expectedRevision: expectedRevision ?? v.revision,
+    );
+  }
+
+  /// 删除组但保留小任务（只解除成员关系；任务回到未分组）。
+  Future<TaskGroupEditResult> deleteTaskGroupKeepTasks(
+    String groupId, {
+    int? expectedRevision,
+  }) async {
+    final v = _viewVersion;
+    if (v == null) {
+      return const TaskGroupEditResult(ok: false, message: '当前没有可编辑的计划');
+    }
+    final group = taskGroups.where((g) => g.id == groupId).toList();
+    if (group.isEmpty) {
+      return const TaskGroupEditResult(ok: false, message: '分组不存在或已删除');
+    }
+    final next = removeTaskGroupKeepMembers(
+      taskGroups,
+      groupId: groupId,
+      liveTaskIds: v.tasks.map((t) => t.id),
+    );
+    final applied = await applyTaskGroups(
+      groups: next,
+      label: '删除大任务（保留小任务）',
+      expectedRevision: expectedRevision ?? v.revision,
+    );
+    if (!applied.ok) return applied;
+    return TaskGroupEditResult(
+      ok: true,
+      message: applied.message,
+      groups: applied.groups,
+      revision: applied.revision,
+      keptTaskIds: List<String>.unmodifiable(group.first.taskIds),
+    );
+  }
+
+  String? _normalizedGroupSource(String? raw) {
+    final value = raw?.trim().toLowerCase();
+    if (value == kGroupSourceUser || value == kGroupSourceAi) return value;
+    return null;
+  }
+
   /// Applies edited tasks to the CURRENT version, recomputes the schedule through
   /// the C core, and persists. On validation failure the previous state is kept.
   Future<bool> _applyTasks(PlanVersion next, {DateTime? completionAtUtc}) async {
@@ -3862,7 +4723,23 @@ class AppController extends ChangeNotifier {
     final previous = _viewVersion;
     // A user edit changes the work itself, so the execution signature must follow
     // (unlike priority/estimate-only changes, which never invalidate completion).
-    final withSignatures = next.copyWith(tasks: withComputedSignatures(next.tasks));
+    final signedTasks = withComputedSignatures(next.tasks);
+    // 分组只引用真实任务：任何任务列表变化（删除/合并/拆解/重排）都先规范化组表，
+    // 悬空成员回到未分组，避免把组引用写坏；组内容本身不触发重算。
+    final liveTaskIds = signedTasks.map((t) => t.id).toSet();
+    final normalizedGroups =
+        normalizeGroups(next.groups, liveTaskIds: liveTaskIds);
+    final normalizedSources = <String, String>{
+      for (final group in normalizedGroups)
+        for (final taskId in group.taskIds)
+          taskId: _normalizedGroupSource(next.groupAssignmentSources[taskId]) ??
+              kGroupSourceUser,
+    };
+    final withSignatures = next.copyWith(
+      tasks: signedTasks,
+      groups: normalizedGroups,
+      groupAssignmentSources: normalizedSources,
+    );
     // Recompute first: if C rejects the edit we must not touch storage.
     final snapshot = _compute(withSignatures.plan);
     if (snapshot == null) return false;
@@ -3875,16 +4752,35 @@ class AppController extends ChangeNotifier {
       updatedAt: DateTime.now(),
       activityAt: DateTime.now(),
     );
+    // 先落盘、后发布内存：写入失败时界面不能显示“已修改”，也不能留下只存在于
+    // 内存中的半套版本。旧文件由 store 的原子写入保留，用户可重试。
+    try {
+      await store.saveConversation(updated);
+    } catch (e) {
+      _errorMessage = '计划未能写入本地存储：$e';
+      _statusMessage = '保存失败，原计划保持不变';
+      _notify();
+      return false;
+    }
     _conversation = updated;
     _cache[c.id] = updated;
     _viewVersion = withSignatures;
     _display = snapshot;
     // 完成事件跟随真实计划状态（只在完成状态真正变化时记录/撤销，不写实际耗时）。
-    await _syncCompletionEvents(previous, withSignatures,
-        completionAtUtc: completionAtUtc);
-    await store.saveConversation(updated);
-    _reindexSummaries();
-    await store.saveIndex(_summaries);
+    // 计划已经落盘；事件同步失败只提示，不回滚计划。
+    try {
+      await _syncCompletionEvents(previous, withSignatures,
+          completionAtUtc: completionAtUtc);
+    } catch (e) {
+      _errorMessage = '计划已保存，但完成事件同步失败：$e';
+    }
+    try {
+      _reindexSummaries();
+      await store.saveIndex(_summaries);
+    } catch (e) {
+      // 会话文件已经保存；索引只服务侧栏摘要，重启或下次保存会重建。
+      _errorMessage = '计划已保存，但会话列表索引更新失败：$e';
+    }
     // 人工勾选/撤销完成要让执行截止提醒收敛（旧提醒不能影响别的任务或重复释放依赖）。
     _notifyDeadlineOfCompletionChanges(c.id, previous, withSignatures);
     _notify();
@@ -4926,7 +5822,7 @@ class AppController extends ChangeNotifier {
   /// Exports all non-deleted conversations into one Markdown file.
   Future<String?> exportAllHistory(String path) async {
     final b = StringBuffer()
-      ..writeln('# TaskScheduler 会话历史导出')
+      ..writeln('# $kAppName 会话历史导出')
       ..writeln()
       ..writeln('导出时间：${DateTime.now().toIso8601String()}')
       ..writeln();
@@ -4965,7 +5861,12 @@ class AppController extends ChangeNotifier {
   /// The local plan JSON handed back to C must carry the user's completion state;
   /// C uses it for status and the relative timeline but never writes it.
   LocalPlan _planWithCompletion(PlanVersion v) =>
-      LocalPlan(summary: v.summary, tasks: v.tasks, notes: v.notes);
+      LocalPlan(
+        summary: v.summary,
+        tasks: v.tasks,
+        notes: v.notes,
+        groups: v.groups,
+      );
 
   Map<String, dynamic> _localJsonForExport(PlanVersion v) =>
       _planWithCompletion(v).toLocalJson();
@@ -5043,4 +5944,85 @@ class _UndoEntry {
   final String label;
   final Future<void> Function() run;
   const _UndoEntry(this.label, this.run);
+}
+
+/// 一次分组提交的结果（任务 02/03 的调用契约）。
+///
+/// [groups]/[revision] 只在成功时给出；失败时原版本与磁盘都保持不变，调用方可以
+/// 展示 [message] 并重试（[TaskGroupEditResult] 从不由“半套写入”产生）。
+class TaskGroupEditResult {
+  const TaskGroupEditResult({
+    required this.ok,
+    required this.message,
+    this.groups = const <TaskGroup>[],
+    this.revision,
+    this.removedTaskIds = const <String>[],
+    this.keptTaskIds = const <String>[],
+  });
+
+  final bool ok;
+  final String message;
+
+  /// 提交成功后的规范化组表（失败时为空）。
+  final List<TaskGroup> groups;
+
+  /// 提交成功后的版本 revision。
+  final int? revision;
+
+  /// 连同小任务删除时真正删除的任务 ID（其余模式为空）。
+  final List<String> removedTaskIds;
+
+  /// 保留小任务删除时解除归属的任务 ID（其余模式为空）。
+  final List<String> keptTaskIds;
+}
+
+/// 删除组时对成员小任务的处理方式（对话框里的“取消”= 不调用 API）。
+enum TaskGroupDeleteMode { keepTasks, deleteTasks }
+
+/// 删除组的只读预览（任务 03 对话框显示受影响数量与保护原因）。
+class TaskGroupDeletePreview {
+  const TaskGroupDeletePreview({
+    required this.groupId,
+    required this.groupExists,
+    this.memberTaskIds = const <String>[],
+    this.blockingDependentTaskIds = const <String>[],
+    this.tasksWithExecutionRecords = const <String>[],
+    this.blockedReason,
+  });
+
+  final String groupId;
+  final bool groupExists;
+
+  /// 受影响的小任务（组成员中真实存在的任务）。
+  final List<String> memberTaskIds;
+
+  /// 非成员任务仍依赖成员 → 连同删除会破坏依赖。
+  final List<String> blockingDependentTaskIds;
+
+  /// 有执行记录或正在计时的成员任务。
+  final List<String> tasksWithExecutionRecords;
+
+  /// 可读阻塞原因；null = 可以连同小任务删除。
+  final String? blockedReason;
+
+  bool get canDeleteWithTasks => groupExists && blockedReason == null;
+}
+
+/// 新建小任务的结果（任务 03 使用）。
+class TaskCreateResult {
+  const TaskCreateResult({
+    required this.ok,
+    required this.message,
+    this.taskId,
+    this.versionId,
+  });
+
+  final bool ok;
+  final String message;
+
+  /// 成功时新任务的稳定 ID。
+  final String? taskId;
+
+  /// 任务所在版本 ID。
+  final String? versionId;
 }

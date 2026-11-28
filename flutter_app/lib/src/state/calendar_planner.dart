@@ -812,7 +812,7 @@ class CalendarAutoPlan {
 
 /// Deterministic heuristic auto-scheduler. See the file header for the rules.
 ///
-/// R3+ task 06 B improvements:
+/// Improvements:
 /// * **Dependency-aware latest start**: the latest start of a task is
 ///   `min(own deadline, every successor's latest start) − own remaining work`,
 ///   propagated backwards through the dependency graph. Executable tasks are

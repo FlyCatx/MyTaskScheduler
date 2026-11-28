@@ -15,7 +15,7 @@ class ExtractionFailure implements Exception {
 
 /// Limits + cancellation shared by every format extractor.
 ///
-/// The budgets are split on purpose (R3+ task 06 A): the container bytes, the
+/// The budgets are split on purpose: the container bytes, the
 /// extracted text bytes and the decompression guards are independent numbers.
 class ExtractionContext {
   ExtractionContext({

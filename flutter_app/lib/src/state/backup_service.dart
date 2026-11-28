@@ -27,6 +27,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../app_info.dart';
 import '../model/external_calendar.dart' show kExternalCalendarDirName;
 import '../model/schedule_event.dart';
 import '../model/session.dart';
@@ -1828,7 +1829,7 @@ class BackupService {
     }
     final kind = (decoded['kind'] as String?)?.trim() ?? '';
     if (kind.isNotEmpty && kind != backupKind) {
-      throw BackupException('这不是 TaskScheduler 的备份文件（kind=$kind）');
+      throw BackupException('这不是 $kAppName 的备份文件（kind=$kind）');
     }
 
     final rawConversations = decoded['conversations'];

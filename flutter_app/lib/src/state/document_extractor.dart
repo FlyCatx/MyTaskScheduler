@@ -12,7 +12,7 @@
 // macros/scripts/external links (never executed or followed), and any format
 // not listed above.
 //
-// Budgets (R3+ task 06 A): container bytes, extracted-text bytes and
+// Budgets: container bytes, extracted-text bytes and
 // decompression guards are *separate* limits ([DocumentExtractionLimits]).
 // A file that is larger than one model request is never rejected here: it is
 // extracted locally and the caller routes it to chunked analysis via
