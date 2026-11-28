@@ -116,12 +116,27 @@ static int Utf8Contains(HWND h, const char *needle)
     return found;
 }
 
-/* 把诊断信息以 UTF-8 追加写入文件（控制台对宽字符的显示不可靠）。 */
+/*
+ * 把诊断信息以 UTF-8 追加写入文件（控制台对宽字符的显示不可靠）。
+ * 日志写在可执行文件同目录：测试可能从任意工作目录启动，诊断产物不应落在
+ * 源码树根或用户目录。可执行文件目录不可写时静默跳过，不影响断言结果。
+ */
 static void DiagLog(const char *fmt, ...)
 {
+    static char log_path[MAX_PATH * 2];
     FILE *f;
     va_list ap;
-    f = fopen("ts_test_gui_diag.log", "ab");
+    if (log_path[0] == '\0') {
+        char module[MAX_PATH];
+        DWORD n = GetModuleFileNameA(NULL, module, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return;
+        while (n > 0 && module[n - 1] != '\\') n--;
+        if (n == 0) return;
+        module[n] = '\0';
+        if (strlen(module) + strlen("ts_test_gui_diag.log") + 1 >= sizeof(log_path)) return;
+        sprintf(log_path, "%sts_test_gui_diag.log", module);
+    }
+    f = fopen(log_path, "ab");
     if (f == NULL) return;
     va_start(ap, fmt);
     vfprintf(f, fmt, ap);
@@ -703,4 +718,3 @@ int main(void)
            g_fail == 0 ? "全部通过" : "存在失败", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
-

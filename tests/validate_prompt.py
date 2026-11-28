@@ -5,7 +5,7 @@ import re
 import ast
 import io
 
-src = io.open('src/prompt.c', encoding='utf-8').read()
+src = io.open('src/domain/analysis/prompt.c', encoding='utf-8').read()
 
 # 1) 提取 SYSTEM_PROMPT 字符串
 m = re.search(r'SYSTEM_PROMPT\s*=\s*(.*?);\s*\n', src, re.S)
@@ -63,7 +63,7 @@ for fn in ['cJSON_CreateObject', 'cJSON_AddStringToObject', 'cJSON_AddNumberToOb
     assert ok
 
 # model.c 用 cJSON 解析响应外壳
-model = io.open('src/model.c', encoding='utf-8').read()
+model = io.open('src/domain/analysis/model.c', encoding='utf-8').read()
 assert 'cJSON_Parse' in model and 'choices' in model and 'finish_reason' in model
 print('  [PASS] model.c 用 cJSON 解析 choices/message/finish_reason')
 
@@ -87,4 +87,3 @@ assert 'sprintf(' not in src, 'prompt.c 不应使用 sprintf（避免手工拼�
 print('  [PASS] prompt.c 无 sprintf 手工拼接')
 
 print('\n提示词与请求构造静态校验全部通过')
-

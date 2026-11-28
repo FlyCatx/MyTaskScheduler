@@ -1,7 +1,7 @@
 /*
  * test_auth_offline.c — 鉴权相关的**离线**单元测试（不需要网络、不需要真实密钥）。
  *
- * 覆盖本轮针对“HTTP 401 Authentication Fails(governor)”排查引入的能力：
+ * 覆盖针对“HTTP 401 Authentication Fails(governor)”问题引入的能力：
  *
  *   A. 配置加载
  *      A1. api_key_env 指向不存在的环境变量 → api_key 为 NULL（不静默当成“无需鉴权”）；
@@ -330,4 +330,3 @@ int main(int argc, char **argv)
            g_fail == 0 ? "全部通过" : "存在失败", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
-

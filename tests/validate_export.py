@@ -4,9 +4,9 @@
 import re
 import io
 
-txt_src = io.open('src/export.c', encoding='utf-8').read()
-json_src = io.open('src/export_json.c', encoding='utf-8').read()
-hdr = io.open('src/export.h', encoding='utf-8').read()
+txt_src = io.open('src/domain/export/export.c', encoding='utf-8').read()
+json_src = io.open('src/domain/export/export_json.c', encoding='utf-8').read()
+hdr = io.open('src/domain/export/export.h', encoding='utf-8').read()
 
 print('== TXT 导出（export.c） ==')
 assert 'cJSON.h' not in txt_src, 'export.c 不应依赖 cJSON（否则无法离线测试）'
@@ -64,4 +64,3 @@ print('  [PASS] 对外接口与算法/协议版本常量齐备')
 
 print()
 print('导出模块静态校验全部通过')
-

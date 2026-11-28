@@ -6,7 +6,7 @@ import json
 import io
 
 # 1) 从 model.c 提取并校验内置 mock JSON
-src = io.open('src/model.c', encoding='utf-8').read()
+src = io.open('src/domain/analysis/model.c', encoding='utf-8').read()
 m = re.search(r'MOCK_JSON\s*=\s*(.*?);\s*\n', src, re.S)
 assert m, '未找到 MOCK_JSON'
 body = m.group(1)
@@ -50,4 +50,3 @@ assert abs(sum(w.values()) - 1.0) < 1e-9, '权重和 != 1'
 print()
 print('config.example.json 校验通过, 权重和 =', round(sum(w.values()), 4))
 print('全部通过')
-

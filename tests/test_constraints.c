@@ -1,5 +1,5 @@
 /*
- * test_constraints.c — 日历约束识别的结果校验器（src/constraints.c）。
+ * test_constraints.c — 日历约束识别的结果校验器（src/domain/analysis/constraints.c）。
  *
  * 这一层是"模型返回的提案"与"界面能勾选的数据"之间唯一的关口，所以必须离线可测：
  *   - 合法提案被规范化（只保留已知字段，多写的字段不传出去）；
