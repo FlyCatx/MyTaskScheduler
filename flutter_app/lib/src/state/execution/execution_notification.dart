@@ -8,7 +8,7 @@
 //   * 旧 DLL / 尚未交付新符号时，动态分派捕获 NoSuchMethodError 并降级为不可用，
 //     由业务层改用前台等价操作。
 //
-// native-bridge 的最终契约（Dart 侧命名以此为准）：
+// 原生契约（Dart 侧命名以此为准）：
 //   NativeGateway.prepareExecutionNotifications({String appUserModelId, String? exePath})
 //       → ExecutionNotificationsStatus{ok, errorKind, error, ...}
 //   NativeGateway.showExecutionNotification({required String title, required String body,
@@ -16,15 +16,12 @@
 //   NativeGateway.takeExecutionActionJson() → String?（{"action":"extend|finish|open",
 //       "taskId","executionId","deadline"}）
 //
-// 为了在 native-bridge 落地前保持本仓库 `flutter analyze` 干净，这里通过 dynamic
-// 分派调用上述成员：方法不存在时视为“原生不可用”，真实落地后无需改业务代码。
+// 这些成员在 NativeGateway 中已存在；此处仍用 dynamic 分派，只为让“旧桥接库 /
+// 缺少新符号”的环境统一降级为“通知不可用”，由业务层改走前台等价操作。
 
 import 'dart:convert';
 
 import '../../ffi/native_gateway.dart';
-
-/// 本应用在 Windows 通知里的 AUMID（runner/main.cpp 与快捷方式使用同一值）。
-const String kExecutionAppUserModelId = 'TaskScheduler.Desktop';
 
 /// 一次通知投递的结果（系统/前台是否接受）。
 class ExecutionNotificationAttempt {

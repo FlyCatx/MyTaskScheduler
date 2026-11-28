@@ -18,6 +18,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../app_info.dart';
 import '../storage_json_write.dart';
 import 'execution_ledger.dart';
 import 'execution_models.dart';
@@ -178,7 +179,7 @@ class ExecutionStore {
     if (!lock) {
       _readOnly = true;
       _readOnlyNotice =
-          '另一个 TaskScheduler 实例正在使用同一数据目录；本实例的执行计时为只读。'
+          '另一个 $kAppName 实例正在使用同一数据目录；本实例的执行计时为只读。'
           '请关闭另一个实例后再记录实际工时。';
       _loadNotice = _readOnlyNotice;
     }
