@@ -1,13 +1,14 @@
-# TaskScheduler
+# 并行谱
 
-TaskScheduler 是一款 Windows 桌面任务规划工具，可从文字和文档中提取任务，编辑依赖关系与可用时间，并展示排程结果。模型连接由用户自行配置；应用在本地校验生成的计划。
+并行谱是一款 Windows 桌面任务规划工具，可从文字和文档中提取任务，编辑依赖关系与可用时间，并展示排程结果。模型连接由用户自行配置；应用在本地校验生成的计划。
 
 ## 当前源码版本
 
-0.5.0（Windows x64）。已发布的程序包见 [GitHub Releases](https://github.com/FlyCatx/MyTaskScheduler/releases)，各版本变化见 [更新日志](CHANGELOG.md)。
+1.0.0（Windows x64）。已发布的程序包见 [GitHub Releases](https://github.com/FlyCatx/MyTaskScheduler/releases)，各版本变化见 [更新日志](CHANGELOG.md)。
 
 ## 主要功能
 
+- 任务分组：大任务（组）与小任务两级组织，支持 AI 提议分组、人工创建/改组/删除，甘特图分组折叠与汇总。
 - 任务、前置关系、周时间表与跨日时段编辑；支持撤销、重做和预留时段绑定。
 - 排程冲突说明及经过本地校验的调整建议，甘特图和其他计划视图。
 - 本地 ICS 日历只读导入，并将外部占用计入可用时间。
@@ -25,6 +26,11 @@ TaskScheduler 是一款 Windows 桌面任务规划工具，可从文字和文档
 - `tools/ocr_host/`：本地离线 OCR 辅助程序源码。
 - `tests/`：C 业务逻辑回归测试。
 - `scripts/`：构建与打包脚本。
+- `assets/brand/`：正式品牌矢量母版与 ICO。
+
+## 品牌资产
+
+正式名称为「并行谱」。矢量母版为 `assets/brand/并行谱.svg`，Windows 图标为 `assets/brand/并行谱.ico`（Flutter runner 编译使用 `flutter_app/windows/runner/resources/app_icon.ico`，两者逐字节一致）。`taskscheduler.exe`、`TaskSchedulerData`、`taskscheduler://`、AUMID 等技术标识保持不变，详见 [品牌对照表](docs/1_0_0/BRAND_MATRIX.md)。
 
 ## Windows 构建
 
@@ -34,7 +40,7 @@ TaskScheduler 是一款 Windows 桌面任务规划工具，可从文字和文档
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Test
 powershell -ExecutionPolicy Bypass -File scripts/build_ocr_host.ps1
 powershell -ExecutionPolicy Bypass -File scripts/build_flutter_app.ps1
-powershell -ExecutionPolicy Bypass -File scripts/make_flutter_release.ps1 -Version 0.5.0 -NoApiKey
+powershell -ExecutionPolicy Bypass -File scripts/make_flutter_release.ps1 -Version 1.0.0 -NoApiKey
 ```
 
 Flutter 应用通过 `ts_bridge.dll` 调用 C 内核。界面说明见 [Flutter README](flutter_app/README.md)。

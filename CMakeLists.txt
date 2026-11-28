@@ -179,9 +179,14 @@ endif()
 # ---------------------------------------------------------------------------
 # Win32 GUI 可执行文件（Windows 子系统，Unicode）。
 # ---------------------------------------------------------------------------
+# 旧入口与 Flutter runner 共用 flutter_app/windows/runner/resources/app_icon.ico。
+# 用 configure_file 把绝对路径写进 rc，避免 rc.exe 相对路径解析的环境差异。
+set(TS_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/flutter_app/windows/runner/resources/app_icon.ico")
+configure_file(src/app/app_res.rc.in "${CMAKE_CURRENT_BINARY_DIR}/app_res.rc" @ONLY)
 add_executable(TaskScheduler WIN32
     src/app/main.c
     src/gui_win32.c
+    "${CMAKE_CURRENT_BINARY_DIR}/app_res.rc"
 )
 target_link_libraries(TaskScheduler PRIVATE
     ts_core
@@ -420,7 +425,7 @@ endif()
 # 鉴权相关测试。
 #   ts_test_auth_offline：配置加载 / 是否要求鉴权 / 密钥格式检查 / 诊断脱敏（无需网络）
 #   ts_test_http_auth   ：鉴权行为（真实 libcurl + 本地模拟服务，使用虚构密钥）
-# 对应本轮“HTTP 401 Authentication Fails(governor)”排查的验收项 1~5。
+# 对应“HTTP 401 Authentication Fails(governor)”鉴权排查的验收项 1~5。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth_offline.c)
     add_executable(ts_test_auth_offline tests/test_auth_offline.c)
     target_link_libraries(ts_test_auth_offline PRIVATE ts_core)
@@ -437,14 +442,6 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_http_auth.c)
     endif()
 endif()
 
-# 临时诊断目标（仅用于云端模型/参数验证，验证完即删除）。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_cloud.c)
-    add_executable(probe_cloud tests/probe_cloud.c)
-    target_link_libraries(probe_cloud PRIVATE ts_core)
-    if(MSVC)
-        target_compile_options(probe_cloud PRIVATE /W4 /utf-8)
-    endif()
-endif()
 
 # TLS / 真实 HTTPS 传输层验证（只在显式运行时联网；不发送用户材料）。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_tls.c)
@@ -471,6 +468,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gui_accept.c)
         target_compile_options(ts_test_gui PRIVATE /W4 /utf-8)
     endif()
 endif()
+
 
 # ---------------------------------------------------------------------------
 # CTest 注册（0.0.4 验收补充）。

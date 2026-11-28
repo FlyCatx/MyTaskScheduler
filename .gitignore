@@ -31,6 +31,8 @@
 *.log
 *.tmp
 *.bak
+__pycache__/
+*.pyc
 ts_test_gui_diag.log
 /docs/acceptance/
 /docs/screenshots/
@@ -42,6 +44,34 @@ ts_test_gui_diag.log
 Thumbs.db
 desktop.ini
 
+# Local compiler artifacts
+/*.obj
+/*.pdb
+
+# 1.0.0 Cache migration: every non-repository build output, cache, temporary
+# probe and local acceptance record lives under Cache/ and must never be
+# committed. Cache is a local sibling of the source tree, not part of a clean
+# checkout.
+/Cache/
+
+# Local acceptance evidence (screenshots/logs/fixtures) was moved from docs/ to
+# Cache/docs/ in 1.0.0. The capture/seed tools can still write these directories
+# back under docs/ on a developer machine; they stay local then, too. The
+# Markdown reports in docs/ are tracked and link to the Cache copies.
+/docs/0_5_0/fixtures/
+/docs/0_5_0/logs/
+/docs/0_5_0/real-window/
+/docs/0_5_0/screens/
+/docs/0_5_1/fixtures/
+/docs/0_5_1/logs/
+/docs/0_5_1/real-window/
+/docs/0_5_1/screens/
+/docs/0_5_2/logs/
+/docs/0_5_2/real-window/
+/docs/0_5_2/screens/
+/docs/0_5_2/tools/
+
+# Local configuration, acceptance materials and diagnostic tools.
 /docs/archive/
 /docs/*_ACCEPTANCE_REPORT.md
 /docs/0.09-app-startup.png
@@ -53,3 +83,8 @@ desktop.ini
 /flutter_app/ts_bridge_dart_test.json
 /flutter_app/ts_probe_filter.json
 /flutter_app/ts_probe_seed.json
+/flutter_app/tool/seed/
+/flutter_app/tool/visual/
+/flutter_app/lib/src/ui/window_probe/
+/research/
+/tests/probe_toast.c
